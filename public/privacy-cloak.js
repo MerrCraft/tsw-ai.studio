@@ -1,52 +1,62 @@
 (function () {
   'use strict';
-
-  // Show a local math-learning cover whenever this page loses focus or is hidden.
-  // The original TSW interface stays mounted underneath and is restored on return.
   if (window.__TSWPrivacyCloakInstalled) return;
   window.__TSWPrivacyCloakInstalled = true;
 
   var style = document.createElement('style');
   style.textContent = [
-    '#np-privacy-cover{position:fixed;inset:0;z-index:2147483647;display:none;overflow:auto;background:#f5f7fb;color:#182235;font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; isolation:isolate;}',
-    '#np-privacy-cover.np-visible{display:block;}',
-    '#np-privacy-cover *{box-sizing:border-box;}',
-    '#np-privacy-cover .np-shell{min-height:100%;}',
-    '#np-privacy-cover .np-top{height:66px;background:#fff;border-bottom:1px solid #e7ebf2;display:flex;align-items:center;justify-content:space-between;padding:0 clamp(18px,5vw,64px);}',
-    '#np-privacy-cover .np-brand{display:flex;align-items:center;gap:11px;font-size:19px;font-weight:750;letter-spacing:-.6px;color:#182235;}',
-    '#np-privacy-cover .np-mark{width:32px;height:32px;border-radius:10px;background:#315fce;color:white;display:grid;place-items:center;font-weight:800;font-size:17px;}',
-    '#np-privacy-cover .np-topright{display:flex;align-items:center;gap:18px;color:#68748a;font-size:13px;}',
-    '#np-privacy-cover .np-avatar{width:34px;height:34px;border-radius:50%;background:#e5ecff;color:#315fce;display:grid;place-items:center;font-weight:700;}',
-    '#np-privacy-cover .np-layout{width:min(1120px,92vw);margin:38px auto 64px;display:grid;grid-template-columns: minmax(0,1.7fr) minmax(240px,.8fr);gap:22px;}',
-    '#np-privacy-cover .np-welcome{grid-column:1/-1;margin-bottom:3px;}',
-    '#np-privacy-cover .np-eyebrow{color:#5271b8;font-size:11px;font-weight:750;letter-spacing:1.3px;text-transform:uppercase;}',
-    '#np-privacy-cover h1{font-size:clamp(25px,4vw,34px);line-height:1.2;letter-spacing:-1.1px;margin:7px 0;color:#182235;}',
-    '#np-privacy-cover .np-muted{color:#758197;}',
-    '#np-privacy-cover .np-card{background:#fff;border:1px solid #e7ebf2;border-radius:15px;padding:22px;box-shadow:0 3px 14px rgba(31,49,83,.035);}',
-    '#np-privacy-cover .np-card h2{font-size:16px;letter-spacing:-.25px;margin:0 0 5px;color:#202d43;}',
-    '#np-privacy-cover .np-cardhead{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;}',
-    '#np-privacy-cover .np-link{color:#315fce;font-size:12px;font-weight:650;}',
-    '#np-privacy-cover .np-course{display:flex;align-items:center;gap:14px;padding:14px 0;border-top:1px solid #eef1f6;}',
-    '#np-privacy-cover .np-course:first-of-type{border-top:0;}',
-    '#np-privacy-cover .np-courseicon{width:43px;height:43px;border-radius:12px;display:grid;place-items:center;font-size:19px;font-weight:750;flex:none;}',
-    '#np-privacy-cover .np-blue{background:#eaf0ff;color:#315fce;} #np-privacy-cover .np-green{background:#e7f6ef;color:#27845a;} #np-privacy-cover .np-orange{background:#fff1df;color:#bd7625;}',
-    '#np-privacy-cover .np-courseinfo{flex:1;min-width:0;}',
-    '#np-privacy-cover .np-courseinfo strong{display:block;font-size:13px;color:#26334a;}',
-    '#np-privacy-cover .np-courseinfo small{color:#8490a3;font-size:11px;}',
-    '#np-privacy-cover .np-progress{height:6px;border-radius:10px;background:#edf0f5;margin-top:8px;overflow:hidden;}',
-    '#np-privacy-cover .np-progress span{display:block;height:100%;border-radius:10px;background:#5579d5;}',
-    '#np-privacy-cover .np-statrow{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px;}',
-    '#np-privacy-cover .np-stat{background:#f7f8fc;border-radius:11px;padding:13px;}',
-    '#np-privacy-cover .np-stat strong{display:block;font-size:22px;letter-spacing:-.7px;color:#26334a;}',
-    '#np-privacy-cover .np-stat small{color:#8490a3;font-size:11px;}',
-    '#np-privacy-cover .np-lesson{display:flex;gap:11px;align-items:center;padding:12px 0;border-top:1px solid #eef1f6;}',
-    '#np-privacy-cover .np-lesson:first-of-type{border-top:0;}',
-    '#np-privacy-cover .np-check{width:23px;height:23px;border-radius:7px;background:#e9f5ef;color:#28835b;display:grid;place-items:center;font-weight:800;}',
-    '#np-privacy-cover .np-lesson strong{font-size:12px;display:block;color:#2a374d;}',
-    '#np-privacy-cover .np-lesson small{font-size:11px;color:#8792a5;}',
-    '#np-privacy-cover .np-bottom{grid-column:1/-1;text-align:center;color:#9aa3b2;font-size:11px;padding-top:12px;}',
-    '@media(max-width:720px){#np-privacy-cover .np-layout{grid-template-columns:1fr;margin-top:24px;}#np-privacy-cover .np-welcome{grid-column:auto;}#np-privacy-cover .np-bottom{grid-column:auto;}#np-privacy-cover .np-topright .np-greeting{display:none;}}',
-    '@media(max-width:420px){#np-privacy-cover .np-layout{width:94vw;gap:14px;}#np-privacy-cover .np-card{padding:17px;}#np-privacy-cover .np-statrow{gap:6px;}#np-privacy-cover .np-stat{padding:10px;}#np-privacy-cover .np-stat strong{font-size:19px;}}'
+    '#np-privacy-cover{position:fixed;inset:0;z-index:2147483647;display:none;overflow:auto;background:#f4f5f7;color:#202936;font:14px/1.45 Arial,Helvetica,sans-serif;isolation:isolate}',
+    '#np-privacy-cover.np-visible{display:block}#np-privacy-cover *{box-sizing:border-box}',
+    '#np-privacy-cover .np-top{height:58px;background:#fff;border-bottom:1px solid #e2e5e9;display:flex;align-items:center;justify-content:space-between;padding:0 25px}',
+    '#np-privacy-cover .np-brand{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:700;color:#26354a;letter-spacing:-.4px}',
+    '#np-privacy-cover .np-mark{width:29px;height:29px;background:#315e9e;color:#fff;border-radius:6px;display:grid;place-items:center;font-size:15px;font-weight:700}',
+    '#np-privacy-cover .np-topright{display:flex;align-items:center;gap:15px;color:#697586;font-size:12px}',
+    '#np-privacy-cover .np-avatar{width:31px;height:31px;border-radius:50%;background:#dce6f1;color:#36577c;display:grid;place-items:center;font-weight:700}',
+    '#np-privacy-cover .np-wrap{display:grid;grid-template-columns:205px minmax(0,1fr);min-height:calc(100vh - 58px)}',
+    '#np-privacy-cover .np-side{background:#fff;border-right:1px solid #e2e5e9;padding:22px 13px}',
+    '#np-privacy-cover .np-side-label{font-size:10px;text-transform:uppercase;letter-spacing:.8px;color:#929ba8;font-weight:700;padding:8px 10px 9px}',
+    '#np-privacy-cover .np-nav{display:flex;align-items:center;gap:11px;padding:10px;border-radius:5px;color:#596677;font-size:13px;margin:2px 0}',
+    '#np-privacy-cover .np-nav.active{background:#edf2f8;color:#294f7c;font-weight:700}',
+    '#np-privacy-cover .np-navicon{width:18px;text-align:center;font-size:15px;color:#78889c}',
+    '#np-privacy-cover .np-side-note{margin:28px 7px 0;padding:12px;border:1px solid #e7e9ed;border-radius:6px;color:#788391;font-size:11px;line-height:1.55}',
+    '#np-privacy-cover .np-main{width:min(1180px,100%);padding:29px clamp(18px,3vw,42px) 48px;margin:0 auto}',
+    '#np-privacy-cover .np-crumb{font-size:11px;color:#8993a0;margin-bottom:14px}',
+    '#np-privacy-cover h1{font-size:25px;line-height:1.2;font-weight:600;letter-spacing:-.55px;margin:0 0 5px;color:#273548}',
+    '#np-privacy-cover h2{font-size:15px;font-weight:700;color:#334155;margin:0}',
+    '#np-privacy-cover h3{font-size:13px;font-weight:700;color:#354256;margin:0}',
+    '#np-privacy-cover .np-muted{color:#7c8795;font-size:12px}',
+    '#np-privacy-cover .np-welcome{display:flex;justify-content:space-between;align-items:end;margin-bottom:23px;gap:15px}',
+    '#np-privacy-cover .np-term{font-size:11px;color:#718096;border:1px solid #dfe4ea;background:#fff;padding:7px 10px;border-radius:4px;white-space:nowrap}',
+    '#np-privacy-cover .np-grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(245px,.85fr);gap:17px}',
+    '#np-privacy-cover .np-card{background:#fff;border:1px solid #e1e5e9;border-radius:6px;padding:17px 18px;margin-bottom:16px}',
+    '#np-privacy-cover .np-cardhead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}',
+    '#np-privacy-cover .np-link{font-size:11px;color:#37689f}',
+    '#np-privacy-cover .np-course{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid #edf0f2}',
+    '#np-privacy-cover .np-course:first-of-type{border-top:0}',
+    '#np-privacy-cover .np-courseicon{width:38px;height:38px;border-radius:5px;display:grid;place-items:center;font-size:17px;flex:none;background:#edf2f8;color:#315e91}',
+    '#np-privacy-cover .np-courseinfo{flex:1;min-width:0}',
+    '#np-privacy-cover .np-courseinfo strong{display:block;font-size:12px;color:#354256;font-weight:700}',
+    '#np-privacy-cover .np-courseinfo small{font-size:10px;color:#8a94a1}',
+    '#np-privacy-cover .np-progress{height:5px;background:#edf0f3;border-radius:4px;margin-top:7px;overflow:hidden}',
+    '#np-privacy-cover .np-progress span{display:block;height:100%;background:#7794b5;border-radius:4px}',
+    '#np-privacy-cover .np-status{font-size:10px;color:#758395;white-space:nowrap}',
+    '#np-privacy-cover .np-task{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #edf0f2}',
+    '#np-privacy-cover .np-task:first-of-type{border-top:0}',
+    '#np-privacy-cover .np-taskmark{width:18px;height:18px;border:1px solid #cbd4df;border-radius:3px;display:grid;place-items:center;color:#6683a5;font-size:11px;flex:none}',
+    '#np-privacy-cover .np-task strong{display:block;font-size:11px;color:#3b485a;font-weight:600}',
+    '#np-privacy-cover .np-task small{font-size:10px;color:#8993a0}',
+    '#np-privacy-cover .np-grade{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-top:1px solid #edf0f2;font-size:11px;color:#647184}',
+    '#np-privacy-cover .np-grade b{color:#354d6a;font-size:12px}',
+    '#np-privacy-cover .np-week{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin-top:13px}',
+    '#np-privacy-cover .np-day{text-align:center;font-size:9px;color:#8b95a2}',
+    '#np-privacy-cover .np-day i{display:grid;place-items:center;width:25px;height:25px;margin:5px auto 0;border-radius:50%;font-style:normal;color:#65758a;background:#f0f2f5;font-size:10px}',
+    '#np-privacy-cover .np-day.done i{background:#e5edf5;color:#315e91}',
+    '#np-privacy-cover .np-day.today i{background:#315e91;color:#fff}',
+    '#np-privacy-cover .np-note{background:#f8f9fa;border-left:3px solid #a7b8ca;padding:11px 12px;color:#657184;font-size:11px;line-height:1.55}',
+    '#np-privacy-cover .np-note strong{display:block;color:#46566b;margin-bottom:3px}',
+    '#np-privacy-cover .np-footer{font-size:10px;color:#a0a8b2;text-align:center;padding:10px 0 0}',
+    '@media(max-width:760px){#np-privacy-cover .np-wrap{grid-template-columns:1fr}#np-privacy-cover .np-side{display:none}#np-privacy-cover .np-grid{grid-template-columns:1fr}#np-privacy-cover .np-main{padding:22px 15px}#np-privacy-cover .np-welcome{align-items:start;flex-direction:column}#np-privacy-cover .np-term{display:none}}',
+    '@media(max-width:420px){#np-privacy-cover .np-top{padding:0 14px}#np-privacy-cover .np-topright>span:first-child{display:none}#np-privacy-cover .np-card{padding:14px}}'
   ].join('\n');
   document.head.appendChild(style);
 
@@ -54,28 +64,43 @@
   cover.id = 'np-privacy-cover';
   cover.setAttribute('aria-hidden', 'true');
   cover.innerHTML = [
-    '<div class="np-shell">',
-      '<header class="np-top">',
-        '<div class="np-brand"><span class="np-mark">N</span><span>NumberPath</span></div>',
-        '<div class="np-topright"><span class="np-greeting">Learning dashboard</span><span class="np-avatar">S</span></div>',
-      '</header>',
-      '<main class="np-layout">',
-        '<section class="np-welcome"><div class="np-eyebrow">Student dashboard</div><h1>Good to see you again.</h1><p class="np-muted">Pick up where you left off and keep making progress.</p></section>',
-        '<section class="np-card">',
-          '<div class="np-cardhead"><div><h2>Your learning</h2><p class="np-muted">Recent courses and practice</p></div><span class="np-link">View all</span></div>',
-          '<div class="np-course"><div class="np-courseicon np-blue">x²</div><div class="np-courseinfo"><strong>Algebra foundations</strong><small>Unit 4 · Linear equations</small><div class="np-progress"><span style="width:72%"></span></div></div></div>',
-          '<div class="np-course"><div class="np-courseicon np-green">△</div><div class="np-courseinfo"><strong>Geometry essentials</strong><small>Unit 2 · Angles and shapes</small><div class="np-progress"><span style="width:46%"></span></div></div></div>',
-          '<div class="np-course"><div class="np-courseicon np-orange">⅞</div><div class="np-courseinfo"><strong>Number sense</strong><small>Unit 6 · Fractions and decimals</small><div class="np-progress"><span style="width:88%"></span></div></div></div>',
-        '</section>',
-        '<aside class="np-card">',
-          '<div class="np-cardhead"><div><h2>This week</h2><p class="np-muted">Your learning activity</p></div></div>',
-          '<div class="np-statrow"><div class="np-stat"><strong>4</strong><small>Study days</small></div><div class="np-stat"><strong>12</strong><small>Lessons</small></div><div class="np-stat"><strong>86%</strong><small>Accuracy</small></div></div>',
-          '<div style="height:18px"></div><div class="np-cardhead"><div><h2>Next up</h2><p class="np-muted">Suggested practice</p></div></div>',
-          '<div class="np-lesson"><span class="np-check">✓</span><div><strong>Solve two-step equations</strong><small>Algebra · 8 min</small></div></div>',
-          '<div class="np-lesson"><span class="np-check">→</span><div><strong>Area of composite shapes</strong><small>Geometry · 10 min</small></div></div>',
-          '<div class="np-lesson"><span class="np-check">→</span><div><strong>Compare fractions</strong><small>Number sense · 6 min</small></div></div>',
-        '</aside>',
-        '<footer class="np-bottom">NumberPath · Learning at your own pace</footer>',
+    '<header class="np-top"><div class="np-brand"><span class="np-mark">N</span>NumberPath</div><div class="np-topright"><span>Student workspace</span><span>Help</span><span class="np-avatar">JD</span></div></header>',
+    '<div class="np-wrap">',
+      '<aside class="np-side">',
+        '<div class="np-side-label">Workspace</div>',
+        '<div class="np-nav active"><span class="np-navicon">⌂</span>Overview</div>',
+        '<div class="np-nav"><span class="np-navicon">▤</span>My courses</div>',
+        '<div class="np-nav"><span class="np-navicon">✓</span>Assignments</div>',
+        '<div class="np-nav"><span class="np-navicon">▥</span>Progress</div>',
+        '<div class="np-nav"><span class="np-navicon">▦</span>Study planner</div>',
+        '<div class="np-side-label" style="margin-top:22px">Resources</div>',
+        '<div class="np-nav"><span class="np-navicon">▧</span>Lesson library</div>',
+        '<div class="np-nav"><span class="np-navicon">?</span>Help center</div>',
+        '<div class="np-side-note">Keep your work organized. Your latest lessons and assignments are shown here.</div>',
+      '</aside>',
+      '<main class="np-main">',
+        '<div class="np-crumb">Home&nbsp; / &nbsp;Overview</div>',
+        '<div class="np-welcome"><div><h1>Good afternoon, Jordan</h1><p class="np-muted">Here’s what’s happening with your learning this week.</p></div><div class="np-term">Fall term&nbsp; · &nbsp;Week 12</div></div>',
+        '<div class="np-grid"><div>',
+          '<section class="np-card"><div class="np-cardhead"><div><h2>Continue learning</h2><p class="np-muted">Pick up where you left off</p></div><span class="np-link">All courses&nbsp; →</span></div>',
+            '<div class="np-course"><div class="np-courseicon">x²</div><div class="np-courseinfo"><strong>Algebra I</strong><small>Unit 4 · Solving linear equations</small><div class="np-progress"><span style="width:68%"></span></div></div><span class="np-status">68%</span></div>',
+            '<div class="np-course"><div class="np-courseicon">△</div><div class="np-courseinfo"><strong>Geometry</strong><small>Unit 3 · Triangles and angles</small><div class="np-progress"><span style="width:42%"></span></div></div><span class="np-status">42%</span></div>',
+            '<div class="np-course"><div class="np-courseicon">⅞</div><div class="np-courseinfo"><strong>Pre-algebra</strong><small>Unit 6 · Fractions and decimals</small><div class="np-progress"><span style="width:86%"></span></div></div><span class="np-status">86%</span></div>',
+          '</section>',
+          '<section class="np-card"><div class="np-cardhead"><div><h2>Upcoming assignments</h2><p class="np-muted">A quick look at what’s due</p></div><span class="np-link">See assignments</span></div>',
+            '<div class="np-task"><span class="np-taskmark">•</span><div style="flex:1"><strong>Linear equations practice</strong><small>Algebra I · 12 questions</small></div><span class="np-status">Today</span></div>',
+            '<div class="np-task"><span class="np-taskmark">•</span><div style="flex:1"><strong>Triangle properties worksheet</strong><small>Geometry · 2 pages</small></div><span class="np-status">Tomorrow</span></div>',
+            '<div class="np-task"><span class="np-taskmark">✓</span><div style="flex:1"><strong>Fraction review</strong><small>Pre-algebra · Submitted</small></div><span class="np-status">Done</span></div>',
+          '</section>',
+        '</div><div>',
+          '<section class="np-card"><div class="np-cardhead"><div><h2>Weekly activity</h2><p class="np-muted">Your study time</p></div></div><div style="display:flex;align-items:baseline;gap:7px"><strong style="font-size:27px;color:#344b67">3h 25m</strong><span class="np-muted">this week</span></div><div class="np-week">',
+            '<div class="np-day done">M<i>1</i></div><div class="np-day done">T<i>2</i></div><div class="np-day">W<i>3</i></div><div class="np-day done">T<i>4</i></div><div class="np-day today">F<i>5</i></div><div class="np-day">S<i>6</i></div><div class="np-day">S<i>7</i></div>',
+          '</div></section>',
+          '<section class="np-card"><div class="np-cardhead"><div><h2>Recent results</h2><p class="np-muted">Latest completed work</p></div></div>',
+            '<div class="np-grade"><span>Algebra · Equations quiz</span><b>88%</b></div><div class="np-grade"><span>Geometry · Angle review</span><b>92%</b></div><div class="np-grade"><span>Pre-algebra · Fractions</span><b>84%</b></div>',
+          '</section>',
+          '<section class="np-card"><div class="np-cardhead"><h2>Class note</h2><span class="np-muted">From your instructor</span></div><div class="np-note"><strong>Remember to show your steps</strong>For multi-step problems, write out each step so you can review your work later.</div></section>',
+        '</div></div><div class="np-footer">NumberPath Learning · Student workspace</div>',
       '</main>',
     '</div>'
   ].join('');
@@ -85,20 +110,16 @@
     cover.classList.add('np-visible');
     cover.setAttribute('aria-hidden', 'false');
   }
-
   function hideCover() {
     if (document.visibilityState === 'hidden' || !document.hasFocus()) return;
     cover.classList.remove('np-visible');
     cover.setAttribute('aria-hidden', 'true');
   }
-
   window.addEventListener('blur', showCover, true);
   window.addEventListener('focus', hideCover, true);
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'hidden') showCover();
     else hideCover();
   });
-
-  // If the page loads in a background tab, cover it immediately.
   if (document.visibilityState === 'hidden' || !document.hasFocus()) showCover();
 })();
