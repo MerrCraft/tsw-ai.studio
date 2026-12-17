@@ -15449,8 +15449,10 @@ store.remove = store.del;
   }
 
   function buildWinterLandscape() {
+    if (!(w > 0 && h > 0 && dpr > 0)) return null;
     var cw = Math.ceil(w + WINTER_PAD * 2);
     var ch = Math.ceil(h);
+    if (!(cw > 0 && ch > 0)) return null;
     var key = cw + 'x' + ch + ':' + dpr;
     if (winterCacheKey === key && winterScene) return winterScene;
 
@@ -15629,7 +15631,10 @@ store.remove = store.del;
 
   function drawWinterTrees(pX, t) {
     var scene = buildWinterLandscape();
-    if (!scene) return;
+    if (!scene || !scene.far || !scene.mid || !scene.fg ||
+        !scene.far.width || !scene.far.height ||
+        !scene.mid.width || !scene.mid.height ||
+        !scene.fg.width || !scene.fg.height) return;
     var clampedPx = Math.max(-750, Math.min(750, pX || 0));
     var shiftFar = clampedPx * 0.003;
     var shiftMid = clampedPx * 0.007;
@@ -16059,6 +16064,10 @@ store.remove = store.del;
     if (!skyActiveCached) {
       skyRafId = 0;
       if (document.body.style.cursor === 'pointer') document.body.style.cursor = '';
+      return;
+    }
+    if (!(w > 0 && h > 0)) {
+      skyRafId = requestAnimationFrame(frame);
       return;
     }
     still = mqReduced || document.documentElement.classList.contains('reduced-motion');
@@ -16597,34 +16606,44 @@ var STATUS_NOTICE = '';
   });
 
   function probeStreamWs(msTimeout) {
-    return new Promise(function (resolve) {
-      var ws, settled = false;
-      function done(ok) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        if (ok && ws) { try { ws.close(); } catch (e) {} }
-        resolve(ok);
-      }
-      var timeout = setTimeout(function () {
-        try { if (ws) ws.close(); } catch (e) {}
-        done(false);
-      }, msTimeout || 4500);
-      try {
-        var protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        ws = new WebSocket(protocol + '//' + location.host + '/app/stream/');
-        ws.onopen = function () { done(true); };
-        ws.onerror = function () { done(false); };
-        ws.onclose = function () { done(false); };
-      } catch (e) {
-        done(false);
-      }
+    function attempt(waitMs) {
+      return new Promise(function (resolve) {
+        var ws, settled = false;
+        function done(ok) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timeout);
+          if (ok && ws) { try { ws.close(); } catch (e) {} }
+          resolve(ok);
+        }
+        var timeout = setTimeout(function () {
+          try { if (ws) ws.close(); } catch (e) {}
+          done(false);
+        }, waitMs || 8000);
+        try {
+          var protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+          ws = new WebSocket(protocol + '//' + location.host + '/app/stream/');
+          ws.onopen = function () { done(true); };
+          ws.onerror = function () { done(false); };
+          ws.onclose = function () { done(false); };
+        } catch (e) {
+          done(false);
+        }
+      });
+    }
+    return attempt(msTimeout || 8000).then(function (ok) {
+      if (ok) return true;
+      return new Promise(function (resolve) {
+        setTimeout(function () {
+          attempt(msTimeout || 8000).then(resolve);
+        }, 700);
+      });
     });
   }
 
   /* Asks the server for one of its own files, so cold/loading pages do not count as "up". */
   function check() {
-    var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 7000), t0 = performance.now();
+    var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 9000), t0 = performance.now();
     return fetch('/app/boot.js', { cache: 'default', signal: ctl.signal })
       .then(function (r) {
         if (r.status === 429) {
@@ -16637,7 +16656,7 @@ var STATUS_NOTICE = '';
         clearTimeout(t);
         lastMs = Math.round(performance.now() - t0);
         if (txt.indexOf('registerSW') === -1) return false;
-        return probeStreamWs(4500);
+        return probeStreamWs(8000);
       })
       .catch(function () { clearTimeout(t); return false; });
   }
@@ -16723,6 +16742,9 @@ var STATUS_NOTICE = '';
         clearTimeout(retryTimer);
         retryTimer = null;
         if (window.TSWWriteCache) window.TSWWriteCache('tsw.status_v1', { ok: true, ms: lastMs, t: Date.now() }, true);
+        if (engineOk === false && window.TSWEngine && typeof window.TSWEngine.ensureReady === 'function') {
+          Promise.resolve(window.TSWEngine.ensureReady()).catch(function () {});
+        }
       } else {
         retryCount++;
         scheduleRetry();
@@ -16823,12 +16845,23 @@ var STATUS_NOTICE = '';
       return streamPing();
     }).then(function (ms) {
       $('i-ping').textContent = fmt(ms);
-      if (best !== null && ms !== null && window.TSWReportProxySuccess) {
-        window.TSWReportProxySuccess(best);
+      if (best !== null && ms !== null) {
+        if (window.TSWEngine && typeof window.TSWEngine.ensureReady === 'function') {
+          Promise.resolve(window.TSWEngine.ensureReady()).then(function () {
+            if (window.TSWReportProxySuccess) window.TSWReportProxySuccess(best);
+            $('i-status').textContent = $('status-text').textContent;
+          }, function (err) {
+            var reason = (err && err.message) ? (' — ' + err.message) : '';
+            $('i-status').textContent = $('status-text').textContent + reason;
+          });
+        } else if (window.TSWReportProxySuccess) {
+          window.TSWReportProxySuccess(best);
+        }
       } else if (best === null && ms === null && window.TSWRefreshStatus) {
         window.TSWRefreshStatus(false);
       }
-      $('i-status').textContent = $('status-text').textContent;
+      var lastErr = window.TSWEngine && window.TSWEngine.lastError;
+      $('i-status').textContent = $('status-text').textContent + (lastErr && lastErr.message ? (' — ' + lastErr.message) : '');
       busy = false;
     });
   }

@@ -670,8 +670,8 @@ const fastify = Fastify({
 				// Match pathname so query parameters from proxies/CDNs do not block valid stream upgrades.
 				let upgradePath = "";
 				try { upgradePath = new URL(req.url || "/", "http://localhost").pathname; } catch (e) {}
-				if (upgradePath === "/app/stream/") {
-					// Normalize URL so wisp-js ServerConnection always matches even if query parameters were appended.
+				if (upgradePath === "/app/stream/" || upgradePath === "/app/stream") {
+					// Normalize URL so wisp-js ServerConnection always matches even if query parameters were appended or trailing slash stripped.
 					req.url = "/app/stream/";
 					socket.setKeepAlive(true, 15_000);
 					socket.setNoDelay(true);

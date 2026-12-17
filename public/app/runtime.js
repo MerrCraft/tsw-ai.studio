@@ -88,25 +88,35 @@
 		});
 	}
 
+	function isCurrentWorker(worker) {
+		return !!(worker && WORKER_SCRIPT_RE.test(worker.scriptURL || ""));
+	}
+
 	function waitForController(registration, targetWorker, msTimeout) {
 		var desired = targetWorker || registration.active;
-		if (navigator.serviceWorker.controller && navigator.serviceWorker.controller === desired) {
-			return Promise.resolve(navigator.serviceWorker.controller);
+		var currentCtrl = navigator.serviceWorker.controller;
+		if (
+			currentCtrl &&
+			(currentCtrl === desired || (currentCtrl.state === "activated" && isCurrentWorker(currentCtrl)))
+		) {
+			return Promise.resolve(currentCtrl);
 		}
-		try {
-			if (desired && typeof desired.postMessage === "function") {
-				desired.postMessage({ $tsw$claim: true });
-			}
-		} catch (e) {}
+		function requestClaim() {
+			try {
+				var target = (registration && registration.active && isCurrentWorker(registration.active)) ? registration.active : desired;
+				if (target && typeof target.postMessage === "function") {
+					target.postMessage({ $tsw$claim: true });
+				}
+			} catch (e) {}
+		}
+		requestClaim();
 		return new Promise(function (resolve, reject) {
+			var claimRetry = setTimeout(requestClaim, 550);
 			var timeout = setTimeout(function () {
+				clearTimeout(claimRetry);
 				navigator.serviceWorker.removeEventListener("controllerchange", changed);
 				var current = navigator.serviceWorker.controller;
-				if (
-					current &&
-					current.state === "activated" &&
-					WORKER_SCRIPT_RE.test(current.scriptURL || "")
-				) {
+				if (current && current.state === "activated" && isCurrentWorker(current)) {
 					resolve(current);
 					return;
 				}
@@ -115,7 +125,8 @@
 			function changed() {
 				var active = navigator.serviceWorker.controller;
 				var target = registration.active || desired;
-				if (active && (active === target || active === desired || WORKER_SCRIPT_RE.test(active.scriptURL || ""))) {
+				if (active && (active === target || active === desired || isCurrentWorker(active))) {
+					clearTimeout(claimRetry);
 					clearTimeout(timeout);
 					navigator.serviceWorker.removeEventListener("controllerchange", changed);
 					resolve(active);
@@ -123,6 +134,20 @@
 			}
 			navigator.serviceWorker.addEventListener("controllerchange", changed);
 		});
+	}
+
+	async function cleanupStaleServiceWorkers() {
+		if (!navigator.serviceWorker || typeof navigator.serviceWorker.getRegistrations !== "function") return;
+		try {
+			var regs = await navigator.serviceWorker.getRegistrations();
+			for (var i = 0; i < regs.length; i++) {
+				var reg = regs[i];
+				var w = reg.active || reg.waiting || reg.installing;
+				if (w && !isCurrentWorker(w)) {
+					try { await reg.unregister(); } catch (e) {}
+				}
+			}
+		} catch (e) {}
 	}
 
 	async function resolveActivatedWorker(registration) {
@@ -133,11 +158,11 @@
 			registration.active === currentCtrl &&
 			!registration.waiting &&
 			!registration.installing &&
-			WORKER_SCRIPT_RE.test(currentCtrl.scriptURL || "")
+			isCurrentWorker(currentCtrl)
 		) {
 			return currentCtrl;
 		}
-		for (var attempt = 0; attempt < 2; attempt++) {
+		for (var attempt = 0; attempt < 3; attempt++) {
 			if (registration.waiting) {
 				try { registration.waiting.postMessage({ $tsw$skipWaiting: true }); } catch (e) {}
 				await waitForState(registration.waiting, 8000);
@@ -157,42 +182,62 @@
 				new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 3000); })
 			]);
 			var candidate =
-				(registration.active && registration.active.state === "activated" && registration.active) ||
-				(readyReg && readyReg.active && readyReg.active.state === "activated" && readyReg.active) ||
+				(registration.active && registration.active.state === "activated" && isCurrentWorker(registration.active) && registration.active) ||
+				(readyReg && readyReg.active && readyReg.active.state === "activated" && isCurrentWorker(readyReg.active) && readyReg.active) ||
 				(navigator.serviceWorker.controller &&
 					navigator.serviceWorker.controller.state === "activated" &&
-					WORKER_SCRIPT_RE.test(navigator.serviceWorker.controller.scriptURL || "") &&
+					isCurrentWorker(navigator.serviceWorker.controller) &&
 					navigator.serviceWorker.controller);
 			if (candidate) return candidate;
 			if (navigator.serviceWorker.getRegistration) {
 				var latest = await navigator.serviceWorker.getRegistration("/");
 				if (latest) registration = latest;
 			}
-			await new Promise(function (resolve) { setTimeout(resolve, 200); });
+			await new Promise(function (resolve) { setTimeout(resolve, 250); });
 		}
 		return null;
 	}
 
-	async function ensureServiceWorkerReady(isRetry) {
-		if (typeof registerSW !== "function") {
-			throw new Error("Service worker registration helper is missing.");
+	async function registerServiceWorker() {
+		if (typeof window.registerSW === "function") {
+			return window.registerSW();
 		}
-		var registration = await withTimeout(registerSW(), 10000, "Service worker registration timed out.");
+		if (!navigator.serviceWorker) {
+			if (
+				location.protocol !== "https:" &&
+				location.hostname !== "localhost" &&
+				location.hostname !== "127.0.0.1"
+			) {
+				throw new Error("Service workers cannot be registered without https.");
+			}
+			throw new Error("Your browser doesn't support service workers.");
+		}
+		var fallbackRegister = function () {
+			return navigator.serviceWorker.register("/app/worker.js", { scope: "/", updateViaCache: "none" });
+		};
+		window.registerSW = fallbackRegister;
+		return fallbackRegister();
+	}
+
+	async function ensureServiceWorkerReady(isRetry) {
+		await cleanupStaleServiceWorkers();
+		var registration = await withTimeout(registerServiceWorker(), 10000, "Service worker registration timed out.");
 		var serviceworker = await resolveActivatedWorker(registration);
 		if (!serviceworker) {
 			if (isRetry && registration && typeof registration.update === "function") {
 				try { await withTimeout(registration.update(), 5000, "Service worker update timed out."); } catch (e) {}
 			} else {
-				registration = await withTimeout(registerSW(), 10000, "Service worker registration timed out.");
+				await cleanupStaleServiceWorkers();
+				registration = await withTimeout(registerServiceWorker(), 10000, "Service worker registration timed out.");
 			}
 			serviceworker = await resolveActivatedWorker(registration);
 		}
-		if (!serviceworker || serviceworker.state !== "activated") {
+		if (!serviceworker || serviceworker.state !== "activated" || !isCurrentWorker(serviceworker)) {
 			throw new Error("Service worker did not activate.");
 		}
 		if (navigator.serviceWorker.controller !== serviceworker) {
 			var alreadyActivated = !registration.installing && !registration.waiting && serviceworker.state === "activated";
-			serviceworker = await waitForController(registration, serviceworker, alreadyActivated ? 4500 : 10000);
+			serviceworker = await waitForController(registration, serviceworker, alreadyActivated ? 5000 : 10000);
 		}
 		return serviceworker;
 	}
@@ -481,17 +526,27 @@
 	}
 
 	async function setup(isRetry) {
-		await withTimeout(setupCore(isRetry), 42000, "Engine startup timed out.");
+		try {
+			await withTimeout(setupCore(isRetry), 42000, "Engine startup timed out.");
+		} catch (firstErr) {
+			if (isRetry) throw firstErr;
+			console.warn("TSW runtime initial setup retrying once:", firstErr && firstErr.message ? firstErr.message : firstErr);
+			await new Promise(function (resolve) { setTimeout(resolve, 600); });
+			await withTimeout(setupCore(true), 42000, "Engine startup timed out.");
+		}
 	}
 
 	function ensureReady() {
 		if (readyFailed) {
 			readyFailed = false;
+			if (window.TSWEngine) window.TSWEngine.lastError = null;
 			emitEngineState(null, null);
 			ready = setup(true).then(function () {
+				if (window.TSWEngine) window.TSWEngine.lastError = null;
 				emitEngineState(true, null);
 			}).catch(function (err) {
 				readyFailed = true;
+				if (window.TSWEngine) window.TSWEngine.lastError = err;
 				emitEngineState(false, err);
 				console.error("TSW runtime retry failed:", err);
 				throw err;
@@ -538,9 +593,11 @@
 	}
 
 	var ready = setup(false).then(function () {
+		if (window.TSWEngine) window.TSWEngine.lastError = null;
 		emitEngineState(true, null);
 	}).catch(function (err) {
 		readyFailed = true;
+		if (window.TSWEngine) window.TSWEngine.lastError = err;
 		emitEngineState(false, err);
 		console.error("TSW runtime setup failed:", err);
 		throw err;
@@ -548,6 +605,7 @@
 
 	window.TSWEngine = {
 		ready: ready,
+		lastError: null,
 		ensureReady: ensureReady,
 		setActiveContainer: function (container) {
 			if (!container) return;
