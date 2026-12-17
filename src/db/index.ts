@@ -9,30 +9,72 @@ declare global {
 
 const TRANSIENT_IDLE_ERROR_CODES = new Set([
   'ECONNRESET',
+  'ECONNREFUSED',
   'EPIPE',
   'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
   '57P01',
   '57P02',
   '57P03',
+  '53300',
   '08000',
+  '08001',
   '08003',
+  '08004',
   '08006',
+  '08P01',
 ]);
 
-function isTransientIdleDisconnect(err: any): boolean {
-  if (!err) return false;
+const TRANSIENT_MESSAGE_RE = /Connection terminated|terminating connection|server closed the connection|Client has encountered a connection error|timeout exceeded when trying to connect|database system is starting up|database system is shutting down|database system is in recovery mode|socket hang up|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|too many clients/i;
+
+export function isTransientIdleDisconnect(err: any, depth = 0): boolean {
+  if (!err || depth > 5) return false;
   const code = String(err.code || '');
   if (TRANSIENT_IDLE_ERROR_CODES.has(code)) return true;
   const msg = String(err.message || '');
-  return /Connection terminated unexpectedly|terminating connection due to administrator command|server closed the connection unexpectedly|Client has encountered a connection error/i.test(msg);
+  if (TRANSIENT_MESSAGE_RE.test(msg)) return true;
+  if (err.cause && isTransientIdleDisconnect(err.cause, depth + 1)) return true;
+  if (err.originalError && isTransientIdleDisconnect(err.originalError, depth + 1)) return true;
+  if (Array.isArray(err.errors) && err.errors.some((e: any) => isTransientIdleDisconnect(e, depth + 1))) return true;
+  return false;
+}
+
+export function isDatabaseQueryError(err: any): boolean {
+  if (!err) return false;
+  if (isTransientIdleDisconnect(err)) return true;
+  const msg = String(err.message || '');
+  if (/^Failed query:/i.test(msg)) return true;
+  if (err.cause && (err.cause.severity === 'ERROR' || err.cause.severity === 'FATAL')) return true;
+  return false;
+}
+
+export async function withDbRetry<T>(fn: () => Promise<T>, maxAttempts = 4): Promise<T> {
+  const backoffMs = [300, 800, 1600, 2500];
+  let lastErr: any;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientIdleDisconnect(err)) {
+        const delay = backoffMs[Math.min(attempt - 1, backoffMs.length - 1)];
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 export const createPool = () => {
   if (!global._postgresPool) {
     const sharedPoolOptions = {
       max: 15,
-      idleTimeoutMillis: 10000,
-      connectionTimeoutMillis: 15000,
+      idleTimeoutMillis: 20000,
+      connectionTimeoutMillis: 35000,
       keepAlive: true,
       keepAliveInitialDelayMillis: 10000,
       allowExitOnIdle: true,

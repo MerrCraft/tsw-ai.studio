@@ -1,7 +1,7 @@
 "use strict";
 
 /*
- * TSW browser engine bridge for Scramjet v2.
+ * TSW browser engine bridge.
  * Keeps the existing window.TSWEngine interface used by the TSW UI.
  */
 (function () {
@@ -12,6 +12,8 @@
 	var cachedTransport = null;
 	var inFlightTransport = null;
 	var libcurlGeneration = 0;
+
+	var WORKER_SCRIPT_RE = /\/app\/worker\.js(?:\?|$)/i;
 
 	function preloadAsset(href, asType, useCrossOrigin) {
 		try {
@@ -103,7 +105,7 @@
 				if (
 					current &&
 					current.state === "activated" &&
-					/\/(?:server-response-sw|sw)\.js(?:\?|$)/i.test(current.scriptURL || "")
+					WORKER_SCRIPT_RE.test(current.scriptURL || "")
 				) {
 					resolve(current);
 					return;
@@ -113,7 +115,7 @@
 			function changed() {
 				var active = navigator.serviceWorker.controller;
 				var target = registration.active || desired;
-				if (active && (active === target || active === desired || /\/(?:server-response-sw|sw)\.js(?:\?|$)/i.test(active.scriptURL || ""))) {
+				if (active && (active === target || active === desired || WORKER_SCRIPT_RE.test(active.scriptURL || ""))) {
 					clearTimeout(timeout);
 					navigator.serviceWorker.removeEventListener("controllerchange", changed);
 					resolve(active);
@@ -131,7 +133,7 @@
 			registration.active === currentCtrl &&
 			!registration.waiting &&
 			!registration.installing &&
-			/\/(?:server-response-sw|sw)\.js(?:\?|$)/i.test(currentCtrl.scriptURL || "")
+			WORKER_SCRIPT_RE.test(currentCtrl.scriptURL || "")
 		) {
 			return currentCtrl;
 		}
@@ -159,7 +161,7 @@
 				(readyReg && readyReg.active && readyReg.active.state === "activated" && readyReg.active) ||
 				(navigator.serviceWorker.controller &&
 					navigator.serviceWorker.controller.state === "activated" &&
-					/\/(?:server-response-sw|sw)\.js(?:\?|$)/i.test(navigator.serviceWorker.controller.scriptURL || "") &&
+					WORKER_SCRIPT_RE.test(navigator.serviceWorker.controller.scriptURL || "") &&
 					navigator.serviceWorker.controller);
 			if (candidate) return candidate;
 			if (navigator.serviceWorker.getRegistration) {
@@ -186,7 +188,7 @@
 			serviceworker = await resolveActivatedWorker(registration);
 		}
 		if (!serviceworker || serviceworker.state !== "activated") {
-			throw new Error("Scramjet service worker did not activate.");
+			throw new Error("Service worker did not activate.");
 		}
 		if (navigator.serviceWorker.controller !== serviceworker) {
 			var alreadyActivated = !registration.installing && !registration.waiting && serviceworker.state === "activated";
@@ -195,13 +197,13 @@
 		return serviceworker;
 	}
 
-	async function loadScramjetScripts() {
-		preloadAsset("/scram/scramjet.wasm", "fetch", true);
+	async function loadCoreScripts() {
+		preloadAsset("/lib/core/scramjet.wasm", "fetch", true);
 
 		var pending = [];
-		if (!window.$scramjet) pending.push(loadScript("/scram/scramjet.js"));
-		if (!window.$scramjetController) pending.push(loadScript("/controller/controller.api.js"));
-		if (!window.$scramjetUtils) pending.push(loadScript("/utils/scramjet-utils.js"));
+		if (!window.$scramjet) pending.push(loadScript("/lib/core/scramjet.js"));
+		if (!window.$scramjetController) pending.push(loadScript("/files/ctrl/controller.api.js"));
+		if (!window.$scramjetUtils) pending.push(loadScript("/files/utils/scramjet-utils.js"));
 		if (pending.length) {
 			await Promise.all(pending);
 		}
@@ -288,16 +290,16 @@
 	}
 
 	async function initStreamingLibcurl(wispUrl, cacheBust) {
-		var mod = await import("/libcurl-js/libcurl.mjs" + cacheBust);
+		var mod = await import("/files/wasm/libcurl.mjs" + cacheBust);
 		var libcurl = mod && (mod.libcurl || mod.default);
 		if (!libcurl || typeof libcurl.load_wasm !== "function") {
-			throw new Error("Streaming libcurl runtime did not expose load_wasm.");
+			throw new Error("Streaming transport runtime did not expose load_wasm.");
 		}
 		if (!libcurl.ready) {
-			await libcurl.load_wasm("/libcurl-js/libcurl.wasm");
+			await libcurl.load_wasm("/files/wasm/libcurl.wasm");
 		}
 		if (!libcurl.ready) {
-			throw new Error("Streaming libcurl runtime did not become ready.");
+			throw new Error("Streaming transport runtime did not become ready.");
 		}
 		libcurl.transport = "wisp";
 		libcurl.set_websocket(wispUrl);
@@ -350,15 +352,15 @@
 		var abortReject = null;
 		function onAbort(ev) {
 			var detail = ev && ev.detail != null ? String(ev.detail) : "WASM initialization aborted.";
-			abortErr = new Error("Libcurl aborted: " + detail);
+			abortErr = new Error("Transport aborted: " + detail);
 			if (abortReject) abortReject(abortErr);
 		}
 		document.addEventListener("libcurl_abort", onAbort, { once: true });
 		try {
-			var transportModule = await import("/libcurl/index.mjs" + cacheBust);
+			var transportModule = await import("/files/net/index.mjs" + cacheBust);
 			var LibcurlClient = transportModule.default;
 			if (typeof LibcurlClient !== "function") {
-				throw new Error("Scramjet v2 libcurl transport did not load.");
+				throw new Error("Bundled transport did not load.");
 			}
 			var transport = new LibcurlClient({
 				wisp: wispUrl,
@@ -394,18 +396,18 @@
 				var streamingTransport = await withTimeout(
 					initStreamingLibcurl(wispUrl, cacheBust),
 					22000,
-					"Libcurl transport timed out while initializing."
+					"Transport timed out while initializing."
 				);
 				cachedTransport = streamingTransport;
 				return streamingTransport;
 			} catch (streamErr) {
-				console.warn("Streaming libcurl initialization fell back to bundled transport:", streamErr && streamErr.message ? streamErr.message : streamErr);
+				console.warn("Streaming transport initialization fell back to bundled transport:", streamErr && streamErr.message ? streamErr.message : streamErr);
 				libcurlGeneration += 1;
 				var fallbackBust = "?v=" + libcurlGeneration;
 				var bundledTransport = await withTimeout(
 					initBundledLibcurl(wispUrl, fallbackBust),
 					22000,
-					"Libcurl transport timed out while initializing."
+					"Transport timed out while initializing."
 				);
 				cachedTransport = bundledTransport;
 				return bundledTransport;
@@ -423,15 +425,15 @@
 
 	async function setupCore(isRetry) {
 		var scheme = location.protocol === "https:" ? "wss:" : "ws:";
-		var wispUrl = scheme + "//" + location.host + "/server-response/stream/";
+		var wispUrl = scheme + "//" + location.host + "/app/stream/";
 
-		preloadAsset("/libcurl-js/libcurl.wasm", "fetch", true);
-		preloadAsset("/controller/controller.api.js", "script", false);
-		preloadAsset("/libcurl-js/libcurl.mjs", "script", true);
+		preloadAsset("/files/wasm/libcurl.wasm", "fetch", true);
+		preloadAsset("/files/ctrl/controller.api.js", "script", false);
+		preloadAsset("/files/wasm/libcurl.mjs", "script", true);
 
 		var results = await Promise.all([
 			ensureServiceWorkerReady(isRetry),
-			loadScramjetScripts(),
+			loadCoreScripts(),
 			prepareLibcurlTransport(wispUrl, isRetry)
 		]);
 
@@ -440,16 +442,17 @@
 
 		var api = window.$scramjetController;
 		if (!api || typeof api.Controller !== "function") {
-			throw new Error("Scramjet v2 controller bundle did not load.");
+			throw new Error("Core controller bundle did not load.");
 		}
 
 		controller = new api.Controller({
 			serviceworker: serviceworker,
 			transport: transport,
 			config: {
-				scramjetPath: "/scram/scramjet.js",
-				wasmPath: "/scram/scramjet.wasm",
-				injectPath: "/controller/controller.inject.js"
+				prefix: "/lib/core/",
+				scramjetPath: "/lib/core/scramjet.js",
+				wasmPath: "/lib/core/scramjet.wasm",
+				injectPath: "/files/ctrl/controller.inject.js"
 			}
 		});
 		var waitResolved = false;
@@ -478,7 +481,7 @@
 	}
 
 	async function setup(isRetry) {
-		await withTimeout(setupCore(isRetry), 42000, "Proxy engine startup timed out.");
+		await withTimeout(setupCore(isRetry), 42000, "Engine startup timed out.");
 	}
 
 	function ensureReady() {
@@ -490,7 +493,7 @@
 			}).catch(function (err) {
 				readyFailed = true;
 				emitEngineState(false, err);
-				console.error("TSW Scramjet v2 retry failed:", err);
+				console.error("TSW runtime retry failed:", err);
 				throw err;
 			});
 			window.TSWEngine.ready = ready;
@@ -539,7 +542,7 @@
 	}).catch(function (err) {
 		readyFailed = true;
 		emitEngineState(false, err);
-		console.error("TSW Scramjet v2 setup failed:", err);
+		console.error("TSW runtime setup failed:", err);
 		throw err;
 	});
 
@@ -552,7 +555,7 @@
 			if (existing) activeFrame = existing;
 		},
 		open: function (url, container) {
-			if (!controller) throw new Error("Scramjet v2 is not ready.");
+			if (!controller) throw new Error("Runtime is not ready.");
 			var tabFrame = framesByContainer.get(container);
 			if (!tabFrame || tabFrame.element.parentNode !== container) {
 				clearContainerContent(container);

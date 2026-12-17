@@ -1,13 +1,62 @@
 import crypto from 'node:crypto';
-import { db } from './index.ts';
+import { db, withDbRetry } from './index.ts';
 import { users, profiles, friends, messages, publicMessages, userSessions, siteSettings, userWorkspaceSync } from './schema.ts';
 import { eq, and, desc, sql } from 'drizzle-orm';
 
 
 const ENV_AUTH_SECRET = (process.env.AUTH_SECRET || process.env.SESSION_SECRET || '').trim();
-const AUTH_SECRET = ENV_AUTH_SECRET.length >= 32
-  ? ENV_AUTH_SECRET
-  : crypto.randomBytes(32).toString('hex');
+const AUTH_SECRET_SETTING_KEY = 'auth_signing_secret';
+let cachedAuthSecret: string | null = ENV_AUTH_SECRET.length >= 32 ? ENV_AUTH_SECRET : null;
+let authSecretPromise: Promise<string> | null = null;
+let ephemeralFallbackSecret: string | null = null;
+
+export async function ensureAuthSecret(): Promise<string> {
+  if (cachedAuthSecret) return cachedAuthSecret;
+  if (!authSecretPromise) {
+    authSecretPromise = (async () => {
+      try {
+        await ensureSiteSettingsTable();
+        const existing = await db
+          .select({ value: siteSettings.value })
+          .from(siteSettings)
+          .where(eq(siteSettings.key, AUTH_SECRET_SETTING_KEY))
+          .limit(1);
+        const stored = typeof existing[0]?.value === 'string' ? existing[0].value.trim() : '';
+        if (stored.length >= 32) {
+          cachedAuthSecret = stored;
+          return stored;
+        }
+        const generated = crypto.randomBytes(48).toString('hex');
+        await db.execute(sql`
+          INSERT INTO site_settings (key, value, updated_at)
+          VALUES (${AUTH_SECRET_SETTING_KEY}, ${generated}, NOW())
+          ON CONFLICT (key) DO NOTHING;
+        `);
+        const confirmed = await db
+          .select({ value: siteSettings.value })
+          .from(siteSettings)
+          .where(eq(siteSettings.key, AUTH_SECRET_SETTING_KEY))
+          .limit(1);
+        const winning = typeof confirmed[0]?.value === 'string' ? confirmed[0].value.trim() : '';
+        if (winning.length >= 32) {
+          cachedAuthSecret = winning;
+          return winning;
+        }
+        cachedAuthSecret = generated;
+        return generated;
+      } catch (err) {
+        console.error('Failed to load persistent auth signing secret from site_settings:', err);
+        if (!ephemeralFallbackSecret) {
+          ephemeralFallbackSecret = crypto.randomBytes(48).toString('hex');
+        }
+        return ephemeralFallbackSecret;
+      } finally {
+        authSecretPromise = null;
+      }
+    })();
+  }
+  return authSecretPromise;
+}
 
 export interface ProfileInput {
   name: string;
@@ -118,47 +167,16 @@ export function formatIpHint(ip?: string): string {
   return raw.length > 18 ? raw.slice(0, 18) + '…' : raw;
 }
 
-let sessionsTableReady = false;
-let sessionsTablePromise: Promise<void> | null = null;
-
 export async function ensureUserSessionsTable() {
-  if (sessionsTableReady) return;
-  if (!sessionsTablePromise) {
-    sessionsTablePromise = (async () => {
-      try {
-        const chk: any = await db.execute(sql`SELECT to_regclass('public.user_sessions') AS tbl;`);
-        const rows = Array.isArray(chk) ? chk : (chk?.rows || []);
-        if (rows[0]?.tbl) {
-          sessionsTableReady = true;
-          return;
-        }
-      } catch {
-        // Fall through to DDL attempt if check fails
-      }
-      await db.execute(sql`
-        CREATE TABLE IF NOT EXISTS user_sessions (
-          id text PRIMARY KEY,
-          user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          label text NOT NULL DEFAULT 'Web Browser',
-          ip_hint text NOT NULL DEFAULT '',
-          created_at timestamptz NOT NULL DEFAULT NOW(),
-          last_active_at timestamptz NOT NULL DEFAULT NOW(),
-          revoked_at timestamptz
-        );
-      `);
-      await db.execute(sql`
-        CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id, revoked_at);
-      `);
-      sessionsTableReady = true;
-    })().catch((err) => {
-      sessionsTablePromise = null;
-      throw err;
-    });
-  }
-  await sessionsTablePromise;
+  // Provisioned via Drizzle schema (src/db/schema.ts); avoid runtime DDL.
+  return;
 }
 
-export function createSessionToken(userId: number, username: string, jti?: string): string {
+export function createSessionToken(userId: number, username: string, jti?: string, secretOverride?: string): string {
+  const secret = secretOverride || cachedAuthSecret || ephemeralFallbackSecret;
+  if (!secret) {
+    throw new Error('Authentication signing secret is not initialized.');
+  }
   const payloadObj: Record<string, any> = {
     userId,
     username,
@@ -167,16 +185,18 @@ export function createSessionToken(userId: number, username: string, jti?: strin
   if (jti) payloadObj.jti = jti;
   const payload = JSON.stringify(payloadObj);
   const b64 = Buffer.from(payload).toString('base64url');
-  const sig = crypto.createHmac('sha256', AUTH_SECRET).update(b64).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(b64).digest('base64url');
   return `${b64}.${sig}`;
 }
 
-export function verifySessionToken(token: string): { userId: number; username: string; jti: string | null } | null {
+export function verifySessionToken(token: string, secretOverride?: string): { userId: number; username: string; jti: string | null } | null {
   if (!token || typeof token !== 'string') return null;
+  const secret = secretOverride || cachedAuthSecret || ephemeralFallbackSecret;
+  if (!secret) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [b64, sig] = parts;
-  const expectedSig = crypto.createHmac('sha256', AUTH_SECRET).update(b64).digest('base64url');
+  const expectedSig = crypto.createHmac('sha256', secret).update(b64).digest('base64url');
   if (sig.length !== expectedSig.length) return null;
   try {
     if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) return null;
@@ -190,17 +210,20 @@ export function verifySessionToken(token: string): { userId: number; username: s
 }
 
 export async function createUserSession(userId: number, username: string, ctx?: SessionContext) {
-  await ensureUserSessionsTable();
+  const [secret] = await Promise.all([
+    ensureAuthSecret(),
+    ensureUserSessionsTable(),
+  ]);
   const jti = 'ses_' + crypto.randomBytes(12).toString('hex');
   const label = parseDeviceLabel(ctx?.userAgent);
   const ipHint = formatIpHint(ctx?.ip);
-  await db.insert(userSessions).values({
+  await withDbRetry(() => db.insert(userSessions).values({
     id: jti,
     userId,
     label,
     ipHint,
-  });
-  const token = createSessionToken(userId, username, jti);
+  }));
+  const token = createSessionToken(userId, username, jti, secret);
   return { token, jti };
 }
 
@@ -221,34 +244,36 @@ export function invalidateSessionCacheForUser(userId: number, keepJti?: string |
 }
 
 export async function validateSessionToken(token: string): Promise<{ userId: number; username: string; jti: string | null } | null> {
-  const parsed = verifySessionToken(token);
+  const secret = await ensureAuthSecret();
+  const parsed = verifySessionToken(token, secret);
   if (!parsed) return null;
   if (!parsed.jti) {
     // Legacy token before session table rollout: still valid while non-expired
     return parsed;
   }
+  const jti = parsed.jti;
   const now = Date.now();
-  const cached = sessionValidationCache.get(parsed.jti);
+  const cached = sessionValidationCache.get(jti);
   if (cached && cached.expiresAt > now) {
     if (!cached.valid || cached.userId !== parsed.userId) return null;
-    const lastTouched = sessionTouchCache.get(parsed.jti) || 0;
+    const lastTouched = sessionTouchCache.get(jti) || 0;
     if (now - lastTouched > 60000) {
-      sessionTouchCache.set(parsed.jti, now);
-      db.update(userSessions).set({ lastActiveAt: new Date() }).where(eq(userSessions.id, parsed.jti)).catch(() => {});
+      sessionTouchCache.set(jti, now);
+      db.update(userSessions).set({ lastActiveAt: new Date() }).where(eq(userSessions.id, jti)).catch(() => {});
     }
     return parsed;
   }
 
   await ensureUserSessionsTable();
-  const rows = await db.select({
+  const rows = await withDbRetry(() => db.select({
     id: userSessions.id,
     userId: userSessions.userId,
     revokedAt: userSessions.revokedAt,
-  }).from(userSessions).where(eq(userSessions.id, parsed.jti)).limit(1);
+  }).from(userSessions).where(eq(userSessions.id, jti)).limit(1));
 
   const valid = rows.length > 0 && rows[0].revokedAt === null && rows[0].userId === parsed.userId;
   if (sessionValidationCache.size > 1000) sessionValidationCache.clear();
-  sessionValidationCache.set(parsed.jti, {
+  sessionValidationCache.set(jti, {
     valid,
     userId: parsed.userId,
     expiresAt: now + SESSION_CACHE_TTL_MS,
@@ -257,10 +282,10 @@ export async function validateSessionToken(token: string): Promise<{ userId: num
   if (!valid) {
     return null;
   }
-  const lastTouched = sessionTouchCache.get(parsed.jti) || 0;
+  const lastTouched = sessionTouchCache.get(jti) || 0;
   if (now - lastTouched > 60000) {
-    sessionTouchCache.set(parsed.jti, now);
-    db.update(userSessions).set({ lastActiveAt: new Date() }).where(eq(userSessions.id, parsed.jti)).catch(() => {});
+    sessionTouchCache.set(jti, now);
+    db.update(userSessions).set({ lastActiveAt: new Date() }).where(eq(userSessions.id, jti)).catch(() => {});
   }
   return parsed;
 }
@@ -319,7 +344,8 @@ export async function revokeOtherSessions(userId: number, currentJti?: string | 
 }
 
 export async function revokeCurrentSession(token: string) {
-  const parsed = verifySessionToken(token);
+  const secret = await ensureAuthSecret();
+  const parsed = verifySessionToken(token, secret);
   if (!parsed || !parsed.jti) return { success: true };
   invalidateSessionCacheByJti(parsed.jti);
   await ensureUserSessionsTable();
@@ -483,44 +509,59 @@ export async function computeUserBadges(
 }
 
 export async function signUpUser(username: string, password: string, email?: string, sessionCtx?: SessionContext) {
-  const cleanUsername = username.trim();
+  const cleanUsername = String(username || '').trim();
   if (cleanUsername.length < 3) {
     throw new Error('Username must be at least 3 characters long');
   }
-  if (!password || password.length < 4) {
+  if (cleanUsername.length > 32) {
+    throw new Error('Username must be 32 characters or fewer');
+  }
+  if (/[\r\n\t\x00-\x1f]/.test(cleanUsername)) {
+    throw new Error('Username contains invalid characters');
+  }
+  if (!password || typeof password !== 'string' || password.length < 4) {
     throw new Error('Password must be at least 4 characters long');
   }
+  if (password.length > 128) {
+    throw new Error('Password must be 128 characters or fewer');
+  }
 
-  // Check existing username
-  const existing = await db.select().from(users).where(sql`lower(${users.username}) = lower(${cleanUsername})`);
+  // Check existing username only among real registered accounts (never let anonymous guest rows block signups)
+  const existing = await withDbRetry(() => db.select({ id: users.id })
+    .from(users)
+    .where(sql`lower(${users.username}) = lower(${cleanUsername}) AND (${users.passwordHash} IS NOT NULL OR lower(COALESCE(${users.role}, '')) IN ('owner', 'admin', 'moderator'))`)
+    .limit(1));
   if (existing.length > 0) {
     throw new Error('Username is already taken. Please choose another.');
   }
 
-  const cleanEmailInput = (email || '').trim();
+  const cleanEmailInput = String(email || '').trim();
   if (cleanEmailInput && !isValidEmailFormat(cleanEmailInput)) {
     throw new Error('Please enter a valid email address or leave email blank.');
   }
   if (cleanEmailInput) {
-    const existingEmail = await db.select({ id: users.id }).from(users).where(sql`lower(${users.email}) = lower(${cleanEmailInput})`).limit(1);
+    const existingEmail = await withDbRetry(() => db.select({ id: users.id })
+      .from(users)
+      .where(sql`lower(${users.email}) = lower(${cleanEmailInput}) AND (${users.passwordHash} IS NOT NULL OR lower(COALESCE(${users.role}, '')) IN ('owner', 'admin', 'moderator'))`)
+      .limit(1));
     if (existingEmail.length > 0) {
       throw new Error('An account with that email already exists.');
     }
   }
 
-  const userEmail = cleanEmailInput || `${cleanUsername.toLowerCase()}@tswv2.local`;
   const uid = 'usr_' + crypto.randomBytes(8).toString('hex');
+  const userEmail = cleanEmailInput || `${uid}@tswv2.local`;
   const passwordHash = hashPassword(password);
   // Never grant privileged roles based on user-controlled signup fields.
   const role = 'TSW User';
 
-  const inserted = await db.insert(users).values({
+  const inserted = await withDbRetry(() => db.insert(users).values({
     uid,
     username: cleanUsername,
     passwordHash,
     email: userEmail,
     role,
-  }).returning();
+  }).returning());
 
   const user = inserted[0];
   if (!user) throw new Error('Failed to create account.');
@@ -570,31 +611,34 @@ export async function signUpUser(username: string, password: string, email?: str
       stats: badgeInfo.stats,
     },
     profile: initialProfile[0],
+    profiles: initialProfile[0] ? [initialProfile[0]] : [],
     token: session.token,
     isNewAccount: true,
   };
 }
 
 export async function loginUser(username: string, password: string, sessionCtx?: SessionContext) {
-  const cleanUsername = username.trim();
-  if (!cleanUsername || !password) {
+  const cleanUsername = String(username || '').trim();
+  if (!cleanUsername || !password || typeof password !== 'string') {
     throw new Error('Username and password are required');
   }
 
-  const existing = await db.select().from(users)
-    .where(sql`lower(${users.username}) = lower(${cleanUsername}) OR lower(${users.email}) = lower(${cleanUsername})`);
+  // Only match registered accounts that actually have a passwordHash so anonymous guest rows never shadow real logins
+  const candidates = await withDbRetry(() => db.select().from(users)
+    .where(sql`(lower(${users.username}) = lower(${cleanUsername}) OR lower(${users.email}) = lower(${cleanUsername})) AND ${users.passwordHash} IS NOT NULL`)
+    .orderBy(desc(users.id))
+    .limit(5));
 
-  if (existing.length === 0 || !existing[0].passwordHash) {
+  if (candidates.length === 0) {
     throw new Error('Invalid username or password');
   }
 
-  const user = existing[0];
-  const isValid = verifyPassword(password, user.passwordHash as string);
-  if (!isValid) {
+  const user = candidates.find(candidate => candidate.passwordHash && verifyPassword(password, candidate.passwordHash));
+  if (!user) {
     throw new Error('Invalid username or password');
   }
 
-  const userProfiles = await getUserProfiles(user.id);
+  let userProfiles = await getUserProfiles(user.id);
   let activeProfile = userProfiles.find(p => p.isDefault) || userProfiles[0];
   if (!activeProfile) {
     activeProfile = await createProfile(user.id, {
@@ -604,6 +648,7 @@ export async function loginUser(username: string, password: string, sessionCtx?:
       bio: userHasRole(user, 'owner') ? 'TSW Creator & Owner' : 'Explorer of the cosmos',
       isDefault: true
     });
+    userProfiles = [activeProfile];
   }
 
   const uname = user.username || user.email.split('@')[0];
@@ -627,13 +672,13 @@ export async function loginUser(username: string, password: string, sessionCtx?:
 }
 
 export async function getUserById(userId: number) {
-  const res = await db.select({
+  const res = await withDbRetry(() => db.select({
     id: users.id,
     username: users.username,
     email: users.email,
     role: users.role,
     createdAt: users.createdAt,
-  }).from(users).where(eq(users.id, userId));
+  }).from(users).where(eq(users.id, userId)));
   return res[0] || null;
 }
 
@@ -695,7 +740,7 @@ export async function getOrCreateUser(uid: string, email: string) {
 
 export async function getUserProfiles(userId: number) {
   try {
-    return await db.select().from(profiles).where(eq(profiles.userId, userId)).orderBy(desc(profiles.isDefault), desc(profiles.createdAt));
+    return await withDbRetry(() => db.select().from(profiles).where(eq(profiles.userId, userId)).orderBy(desc(profiles.isDefault), desc(profiles.createdAt)));
   } catch (error) {
     console.error('Database getUserProfiles failed:', error);
     throw new Error('Database query failed.', { cause: error });
@@ -766,6 +811,7 @@ export async function updateProfile(profileId: number, userId: number, data: Par
       .where(and(eq(profiles.id, profileId), eq(profiles.userId, userId)))
       .returning();
 
+    invalidatePublicMessagesCache();
     return res[0];
   } catch (error) {
     console.error('Database updateProfile failed:', error);
@@ -830,7 +876,9 @@ export function filterProfanity(text: string): string {
 export async function addFriend(userId: number, targetUsername: string) {
   await ensureChatTables();
   const cleanTarget = targetUsername.trim().replace(/^@/, '');
-  const targetUserRows = await db.select().from(users).where(sql`lower(${users.username}) = lower(${cleanTarget})`);
+  const targetUserRows = await withDbRetry(() => db.select().from(users).where(
+    sql`lower(${users.username}) = lower(${cleanTarget}) AND (password_hash IS NOT NULL OR COALESCE(role, '') = 'owner') AND email NOT LIKE '%@scramjet.local' AND email NOT LIKE '%@guest.tswv2.local' AND uid NOT LIKE 'guest_%' AND uid NOT LIKE 'system_%'`
+  ).orderBy(users.id).limit(1));
   if (targetUserRows.length === 0) {
     throw new Error(`User "@${cleanTarget}" not found`);
   }
@@ -1043,46 +1091,302 @@ export async function getUnreadNotifications(userId: number) {
   return { totalUnread, bySender };
 }
 
+const MEDIA_TOKEN_GLOBAL_RE = /\[\[img:\/api\/chat\/media\/[a-zA-Z0-9_-]{8,64}\]\]/g;
+const MEDIA_TOKEN_EXTRACT_RE = /\[\[img:(\/api\/chat\/media\/[a-zA-Z0-9_-]{8,64})\]\]/;
+const STRUCTURED_PREFIX_RE = /^(?:\[\[(?:r|f):[^\]]+\]\]\n)+/;
+
+export function stripMediaTokens(text: string): string {
+  return String(text || '').replace(MEDIA_TOKEN_GLOBAL_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export function hasMediaToken(text: string): boolean {
+  return MEDIA_TOKEN_EXTRACT_RE.test(String(text || ''));
+}
+
+export function extractMediaToken(text: string): string | null {
+  const m = MEDIA_TOKEN_EXTRACT_RE.exec(String(text || ''));
+  return m ? `[[img:${m[1]}]]` : null;
+}
+
+export function stripStructuredForPreview(text: string): string {
+  let s = String(text || '').replace(STRUCTURED_PREFIX_RE, '');
+  const hasImg = hasMediaToken(s);
+  s = stripMediaTokens(s).replace(/\s+/g, ' ').trim();
+  if (!s && hasImg) return '📷 Photo';
+  if (hasImg) return `📷 ${s}`.slice(0, 120);
+  return s.slice(0, 120);
+}
+
+const chatMediaMemCache = new Map<string, { mimeType: string; buffer: Buffer }>();
+const CHAT_MEDIA_MEM_MAX = 40;
+const CHAT_MEDIA_MAX_BYTES = 4 * 1024 * 1024;
+
+function detectImageMimeFromMagicBytes(buf: Buffer): 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | null {
+  if (!buf || buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // GIF: GIF87a / GIF89a
+  if (
+    buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38 &&
+    (buf[4] === 0x37 || buf[4] === 0x39) && buf[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+    buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+export async function saveChatMedia(userId: number | null, dataUrl: string) {
+  const raw = String(dataUrl || '').trim();
+  const match = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw);
+  if (!match) {
+    throw new Error('Only PNG, JPEG, GIF, and WebP images are supported.');
+  }
+  const cleanB64 = match[1].replace(/\s+/g, '');
+  if (cleanB64.length > Math.ceil((CHAT_MEDIA_MAX_BYTES * 4) / 3) + 16) {
+    throw new Error('Image is too large (max 4 MB).');
+  }
+  const buf = Buffer.from(cleanB64, 'base64');
+  if (!buf.length || buf.length > CHAT_MEDIA_MAX_BYTES) {
+    throw new Error('Image is too large (max 4 MB).');
+  }
+  const detectedMime = detectImageMimeFromMagicBytes(buf);
+  if (!detectedMime) {
+    throw new Error('Invalid image file. Only PNG, JPEG, GIF, and WebP pictures are allowed.');
+  }
+  const id = crypto.randomBytes(16).toString('base64url');
+  const normalizedB64 = buf.toString('base64');
+  await withDbRetry(() => db.execute(sql`
+    INSERT INTO chat_media (id, user_id, channel, mime_type, data_base64, size_bytes)
+    VALUES (${id}, ${userId}, 'media', ${detectedMime}, ${normalizedB64}, ${buf.length});
+  `));
+  if (chatMediaMemCache.size >= CHAT_MEDIA_MEM_MAX) {
+    const oldest = chatMediaMemCache.keys().next().value;
+    if (oldest) chatMediaMemCache.delete(oldest);
+  }
+  chatMediaMemCache.set(id, { mimeType: detectedMime, buffer: buf });
+  return {
+    id,
+    url: `/api/chat/media/${id}`,
+    mimeType: detectedMime,
+    sizeBytes: buf.length,
+  };
+}
+
+export async function getChatMediaById(id: string) {
+  const cleanId = String(id || '').trim();
+  if (!/^[a-zA-Z0-9_-]{12,64}$/.test(cleanId)) return null;
+  const cached = chatMediaMemCache.get(cleanId);
+  if (cached) return cached;
+  const res = await withDbRetry(() => db.execute(sql`
+    SELECT mime_type AS "mimeType", data_base64 AS "dataBase64"
+    FROM chat_media
+    WHERE id = ${cleanId}
+    LIMIT 1;
+  `));
+  const row = (res.rows || [])[0] as any;
+  if (!row || !row.dataBase64) return null;
+  const allowed = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  const mimeType = allowed.includes(row.mimeType) ? row.mimeType : 'image/png';
+  const buffer = Buffer.from(String(row.dataBase64), 'base64');
+  if (chatMediaMemCache.size >= CHAT_MEDIA_MEM_MAX) {
+    const oldest = chatMediaMemCache.keys().next().value;
+    if (oldest) chatMediaMemCache.delete(oldest);
+  }
+  chatMediaMemCache.set(cleanId, { mimeType, buffer });
+  return { mimeType, buffer };
+}
+
+export async function chatMediaExists(id: string): Promise<boolean> {
+  const cleanId = String(id || '').trim();
+  if (!/^[a-zA-Z0-9_-]{12,64}$/.test(cleanId)) return false;
+  if (chatMediaMemCache.has(cleanId)) return true;
+  const res = await withDbRetry(() => db.execute(sql`
+    SELECT id FROM chat_media WHERE id = ${cleanId} LIMIT 1;
+  `));
+  return Boolean(res.rows && res.rows.length > 0);
+}
+
+export async function getReactionsMapForMessages(
+  type: 'dm' | 'public',
+  messageIds: number[]
+): Promise<Map<number, Array<{ emoji: string; count: number; userIds: number[] }>>> {
+  const map = new Map<number, Array<{ emoji: string; count: number; userIds: number[] }>>();
+  const cleanIds = Array.from(new Set((messageIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0)));
+  if (!cleanIds.length) return map;
+  try {
+    const res = await withDbRetry(() => db.execute(sql`
+      SELECT message_id AS "messageId", emoji, user_id AS "userId"
+      FROM chat_message_reactions
+      WHERE message_type = ${type}
+        AND message_id IN (${sql.join(cleanIds.map((id) => sql`${id}`), sql`, `)})
+      ORDER BY id ASC;
+    `));
+    const temp = new Map<number, Map<string, number[]>>();
+    for (const row of (res.rows || []) as any[]) {
+      const mid = Number(row.messageId);
+      const em = String(row.emoji || '').trim();
+      const uid = Number(row.userId);
+      if (!mid || !em || !uid) continue;
+      let byEmoji = temp.get(mid);
+      if (!byEmoji) {
+        byEmoji = new Map<string, number[]>();
+        temp.set(mid, byEmoji);
+      }
+      let usersArr = byEmoji.get(em);
+      if (!usersArr) {
+        usersArr = [];
+        byEmoji.set(em, usersArr);
+      }
+      if (!usersArr.includes(uid)) usersArr.push(uid);
+    }
+    for (const [mid, byEmoji] of temp.entries()) {
+      const list: Array<{ emoji: string; count: number; userIds: number[] }> = [];
+      for (const [emoji, userIds] of byEmoji.entries()) {
+        list.push({ emoji, count: userIds.length, userIds });
+      }
+      list.sort((a, b) => b.count - a.count || a.emoji.localeCompare(b.emoji));
+      map.set(mid, list);
+    }
+  } catch (err) {
+    console.warn('Batch reactions fetch warning:', err);
+  }
+  return map;
+}
+
+export async function buildVerifiedReplyPrefix(
+  type: 'dm' | 'public',
+  replyToId: number | null | undefined,
+  context: { channel?: string; userId?: number; friendId?: number }
+): Promise<string> {
+  const rid = Number(replyToId);
+  if (!Number.isInteger(rid) || rid <= 0) return '';
+  try {
+    if (type === 'public') {
+      const res = await withDbRetry(() => db.execute(sql`
+        SELECT pm.id, pm.content, COALESCE(u.username, 'Member') AS username
+        FROM public_messages pm
+        LEFT JOIN users u ON u.id = pm.user_id
+        WHERE pm.id = ${rid} AND pm.channel = ${context.channel || 'chat-1'}
+        LIMIT 1;
+      `));
+      const row = (res.rows || [])[0] as any;
+      if (!row) return '';
+      const author = encodeURIComponent(String(row.username || 'Member').slice(0, 40));
+      const snippet = encodeURIComponent(stripStructuredForPreview(String(row.content || '')).slice(0, 110));
+      return `[[r:${row.id}|${author}|${snippet}]]\n`;
+    } else {
+      const uid = Number(context.userId);
+      const fid = Number(context.friendId);
+      const res = await withDbRetry(() => db.execute(sql`
+        SELECT m.id, m.content, COALESCE(u.username, 'Member') AS username
+        FROM messages m
+        LEFT JOIN users u ON u.id = m.sender_id
+        WHERE m.id = ${rid}
+          AND ((m.sender_id = ${uid} AND m.receiver_id = ${fid}) OR (m.sender_id = ${fid} AND m.receiver_id = ${uid}))
+        LIMIT 1;
+      `));
+      const row = (res.rows || [])[0] as any;
+      if (!row) return '';
+      const author = encodeURIComponent(String(row.username || 'Member').slice(0, 40));
+      const snippet = encodeURIComponent(stripStructuredForPreview(String(row.content || '')).slice(0, 110));
+      return `[[r:${row.id}|${author}|${snippet}]]\n`;
+    }
+  } catch {
+    return '';
+  }
+}
+
 export async function getDirectMessages(userId: number, friendId: number) {
   await ensureChatTables();
-  // Mark incoming messages from friend as read
-  await db.update(messages)
-    .set({ isRead: true })
-    .where(and(eq(messages.senderId, friendId), eq(messages.receiverId, userId), eq(messages.isRead, false)));
+  const res = await withDbRetry(() => db.execute(sql`
+    SELECT * FROM (
+      SELECT id, sender_id AS "senderId", receiver_id AS "receiverId", content, is_read AS "isRead", created_at AS "createdAt"
+      FROM messages
+      WHERE (sender_id = ${userId} AND receiver_id = ${friendId})
+         OR (sender_id = ${friendId} AND receiver_id = ${userId})
+      ORDER BY created_at DESC, id DESC
+      LIMIT 300
+    ) latest
+    ORDER BY latest."createdAt" ASC, latest.id ASC;
+  `));
 
-  const rows = await db.select().from(messages).where(
-    sql`(${messages.senderId} = ${userId} AND ${messages.receiverId} = ${friendId}) OR (${messages.senderId} = ${friendId} AND ${messages.receiverId} = ${userId})`
-  ).orderBy(messages.createdAt);
+  const rows = (res.rows || []) as any[];
+  const hasUnreadIncoming = rows.some((m) => Number(m.senderId) === Number(friendId) && Number(m.receiverId) === Number(userId) && !m.isRead);
+  const [, reactionsMap] = await Promise.all([
+    hasUnreadIncoming
+      ? withDbRetry(() => db.update(messages)
+          .set({ isRead: true })
+          .where(and(eq(messages.senderId, friendId), eq(messages.receiverId, userId), eq(messages.isRead, false))))
+      : Promise.resolve(),
+    getReactionsMapForMessages('dm', rows.map((m) => Number(m.id))),
+  ]);
 
   return rows.map(m => ({
     id: m.id,
     senderId: m.senderId,
     receiverId: m.receiverId,
     content: m.content,
-    isRead: m.isRead,
+    isRead: Number(m.receiverId) === Number(userId) ? true : Boolean(m.isRead),
     createdAt: m.createdAt,
-    isMe: m.senderId === userId,
+    isMe: Number(m.senderId) === Number(userId),
+    reactions: reactionsMap.get(Number(m.id)) || [],
   }));
 }
 
-export async function sendDirectMessage(senderId: number, receiverId: number, content: string) {
+export async function sendDirectMessage(
+  senderId: number,
+  receiverId: number,
+  content: string,
+  options?: { replyToId?: number | null }
+) {
+  if (Number(senderId) === Number(receiverId)) {
+    throw new Error('You cannot send direct messages to yourself.');
+  }
   const moderation = await getUserModerationState(senderId);
   if (moderation.banned) throw new Error('Your account is banned from TSW chat.');
   if (moderation.dmTimeoutUntil && new Date(moderation.dmTimeoutUntil).getTime() > Date.now()) {
     throw new Error('You are timed out from direct messages until ' + new Date(moderation.dmTimeoutUntil).toLocaleString());
   }
   await ensureChatTables();
-  const clean = filterProfanity(content.trim());
+  const stripped = stripMediaTokens(content.trim());
+  if (!stripped) {
+    if (hasMediaToken(content)) {
+      throw new Error('Pictures can only be sent in #media.');
+    }
+    throw new Error('Message content cannot be empty');
+  }
+  const clean = filterProfanity(stripped);
   if (!clean) throw new Error('Message content cannot be empty');
 
-  const rec = await getUserById(receiverId);
+  const rec = await withDbRetry(() => getUserById(receiverId));
   if (!rec) throw new Error('Recipient user not found');
 
-  const inserted = await db.insert(messages).values({
+  const replyPrefix = options?.replyToId
+    ? await buildVerifiedReplyPrefix('dm', options.replyToId, { userId: senderId, friendId: receiverId })
+    : '';
+  const finalContent = `${replyPrefix}${clean}`;
+
+  const inserted = await withDbRetry(() => db.insert(messages).values({
     senderId,
     receiverId,
-    content: clean,
-  }).returning();
+    content: finalContent,
+  }).returning());
 
   const msg = inserted[0];
   return {
@@ -1092,6 +1396,7 @@ export async function sendDirectMessage(senderId: number, receiverId: number, co
     content: msg.content,
     createdAt: msg.createdAt,
     isMe: true,
+    reactions: [],
   };
 }
 
@@ -1121,9 +1426,14 @@ export async function deleteDirectMessage(userId: number, messageId: number, isA
 
 export async function editDirectMessage(userId: number, messageId: number, content: string) {
   await ensureChatTables();
-  const clean = filterProfanity(content.trim());
-  if (!clean) throw new Error('Content cannot be empty');
-  const rows = await db.update(messages).set({ content: clean }).where(
+  const cleanBody = filterProfanity(stripMediaTokens(content.trim()));
+  if (!cleanBody) throw new Error('Content cannot be empty');
+  const existing = await db.select({ content: messages.content }).from(messages).where(
+    and(eq(messages.id, messageId), eq(messages.senderId, userId))
+  ).limit(1);
+  const prefixMatch = existing[0] ? STRUCTURED_PREFIX_RE.exec(String(existing[0].content || '')) : null;
+  const finalContent = `${prefixMatch ? prefixMatch[0] : ''}${cleanBody}`;
+  const rows = await db.update(messages).set({ content: finalContent }).where(
     and(eq(messages.id, messageId), eq(messages.senderId, userId))
   ).returning({
     id: messages.id,
@@ -1137,7 +1447,7 @@ export async function editDirectMessage(userId: number, messageId: number, conte
     id: row ? row.id : messageId,
     senderId: row ? row.senderId : null,
     receiverId: row ? row.receiverId : null,
-    content: row ? row.content : clean,
+    content: row ? row.content : finalContent,
   };
 }
 
@@ -1172,52 +1482,43 @@ export async function getOrCreateGuestUser(clientId: string, preferredName: stri
   throw new Error('Could not initialize guest chat session.');
 }
 
+const PUBLIC_CHANNELS = ['chat-1', 'chat-2', 'media', 'announcements'] as const;
 const publicMessagesCache = new Map<string, { items: any[]; expiresAt: number }>();
-const PUBLIC_CACHE_TTL_MS = 1500;
+const PUBLIC_CACHE_TTL_MS = 30_000;
+let allPublicInFlight: Promise<Record<string, any[]>> | null = null;
 
 export function invalidatePublicMessagesCache(channel?: string) {
   if (channel) publicMessagesCache.delete(channel);
   else publicMessagesCache.clear();
 }
 
-export async function getPublicMessages(channel: string) {
-  const normalized = String(channel || '').trim().toLowerCase();
-  const cleanChannel = ['chat-1', 'chat-2', 'announcements'].includes(normalized) ? normalized : 'chat-1';
-
-  const now = Date.now();
-  const cached = publicMessagesCache.get(cleanChannel);
-  if (cached && cached.expiresAt > now) {
-    return cached.items;
+export function updatePublicCacheMessageReactions(
+  channel: string | null | undefined,
+  messageId: number,
+  reactions: Array<{ emoji: string; count: number; userIds: number[] }>
+) {
+  const targets = channel ? [channel] : Array.from(publicMessagesCache.keys());
+  for (const ch of targets) {
+    const entry = publicMessagesCache.get(ch);
+    if (!entry) continue;
+    let changed = false;
+    const nextItems = entry.items.map((m) => {
+      if (Number(m.id) === Number(messageId)) {
+        changed = true;
+        return { ...m, reactions };
+      }
+      return m;
+    });
+    if (changed) {
+      publicMessagesCache.set(ch, { items: nextItems, expiresAt: entry.expiresAt });
+    }
   }
+}
 
-  const res = await db.execute(sql`
-    SELECT * FROM (
-      SELECT pm.id, pm.channel, pm.user_id as "userId", pm.content, pm.created_at as "createdAt",
-             COALESCE(u.username, 'Guest') as username,
-             COALESCE(u.role, 'TSW User') as role,
-             COALESCE(p.avatar, 'astronaut') as avatar,
-             COALESCE(p.theme_color, '#5aa2ff') as "themeColor",
-             COALESCE(p.preferences, '{}') as "profilePreferences"
-      FROM public_messages pm
-      LEFT JOIN users u ON u.id = pm.user_id
-      LEFT JOIN LATERAL (
-        SELECT avatar, theme_color, preferences
-        FROM profiles
-        WHERE user_id = u.id
-        ORDER BY is_default DESC, id ASC
-        LIMIT 1
-      ) p ON true
-      WHERE pm.channel = ${cleanChannel}
-      ORDER BY pm.created_at DESC, pm.id DESC
-      LIMIT 200
-    ) latest
-    ORDER BY latest."createdAt" ASC, latest.id ASC;
-  `);
-
-  const items = (res.rows || []).map((r: any) => {
-    let prefs: any = {};
-    try { prefs = JSON.parse(r.profilePreferences || '{}'); } catch {}
-    return {
+function mapPublicMessageRow(r: any, reactions: Array<{ emoji: string; count: number; userIds: number[] }> = []) {
+  let prefs: any = {};
+  try { prefs = JSON.parse(r.profilePreferences || '{}'); } catch {}
+  return {
     id: r.id,
     channel: r.channel,
     userId: r.userId,
@@ -1229,47 +1530,175 @@ export async function getPublicMessages(channel: string) {
     content: r.content,
     profilePicture: typeof prefs.profilePicture === 'string' ? prefs.profilePicture : '',
     createdAt: r.createdAt,
-  }; });
-
-  publicMessagesCache.set(cleanChannel, { items, expiresAt: now + PUBLIC_CACHE_TTL_MS });
-  return items;
+    reactions,
+  };
 }
 
-export async function sendPublicMessage(channel: string, userId: number, content: string) {
+export async function getAllPublicMessages(forceRefresh = false): Promise<Record<string, any[]>> {
+  const now = Date.now();
+  if (!forceRefresh) {
+    let allFresh = true;
+    const snap: Record<string, any[]> = {};
+    for (const ch of PUBLIC_CHANNELS) {
+      const entry = publicMessagesCache.get(ch);
+      if (!entry || entry.expiresAt <= now) {
+        allFresh = false;
+        break;
+      }
+      snap[ch] = entry.items;
+    }
+    if (allFresh) return snap;
+  }
+
+  if (allPublicInFlight) {
+    return allPublicInFlight;
+  }
+
+  allPublicInFlight = (async () => {
+    const res = await withDbRetry(() => db.execute(sql`
+      SELECT id, channel, "userId", content, "createdAt", username, role, avatar, "themeColor", "profilePreferences"
+      FROM (
+        SELECT pm.id, pm.channel, pm.user_id AS "userId", pm.content, pm.created_at AS "createdAt",
+               COALESCE(u.username, 'Guest') AS username,
+               COALESCE(u.role, 'TSW User') AS role,
+               COALESCE(p.avatar, 'astronaut') AS avatar,
+               COALESCE(p.theme_color, '#5aa2ff') AS "themeColor",
+               COALESCE(p.preferences, '{}') AS "profilePreferences",
+               ROW_NUMBER() OVER (PARTITION BY pm.channel ORDER BY pm.created_at DESC, pm.id DESC) AS rn
+        FROM public_messages pm
+        LEFT JOIN users u ON u.id = pm.user_id
+        LEFT JOIN LATERAL (
+          SELECT avatar, theme_color, preferences
+          FROM profiles
+          WHERE user_id = u.id
+          ORDER BY is_default DESC, id ASC
+          LIMIT 1
+        ) p ON true
+        WHERE pm.channel IN ('chat-1', 'chat-2', 'media', 'announcements')
+      ) ranked
+      WHERE ranked.rn <= 200
+      ORDER BY ranked.channel ASC, ranked."createdAt" ASC, ranked.id ASC;
+    `));
+
+    const rows = (res.rows || []) as any[];
+    const reactionsMap = await getReactionsMapForMessages('public', rows.map((r) => Number(r.id)));
+
+    const grouped: Record<string, any[]> = {
+      'chat-1': [],
+      'chat-2': [],
+      'media': [],
+      'announcements': [],
+    };
+    for (const row of rows) {
+      const ch = String(row.channel || 'chat-1').toLowerCase();
+      if (grouped[ch]) grouped[ch].push(mapPublicMessageRow(row, reactionsMap.get(Number(row.id)) || []));
+    }
+
+    const exp = Date.now() + PUBLIC_CACHE_TTL_MS;
+    for (const ch of PUBLIC_CHANNELS) {
+      publicMessagesCache.set(ch, { items: grouped[ch], expiresAt: exp });
+    }
+    return grouped;
+  })().finally(() => {
+    allPublicInFlight = null;
+  });
+
+  return allPublicInFlight;
+}
+
+export async function getPublicMessages(channel: string) {
+  const normalized = String(channel || '').trim().toLowerCase();
+  const cleanChannel = (PUBLIC_CHANNELS as readonly string[]).includes(normalized) ? normalized : 'chat-1';
+
+  const now = Date.now();
+  const cached = publicMessagesCache.get(cleanChannel);
+  if (cached && cached.expiresAt > now) {
+    return cached.items;
+  }
+
+  // Warm all 4 channels in a single SQL query so switching channels is always instant
+  const all = await getAllPublicMessages();
+  return all[cleanChannel] || [];
+}
+
+export async function sendPublicMessage(
+  channel: string,
+  userId: number,
+  content: string,
+  options?: { replyToId?: number | null; mediaId?: string | null; verifiedMediaUrl?: string | null }
+) {
   const moderation = await getUserModerationState(userId);
   if (moderation.banned) throw new Error('Your account is banned from TSW chat.');
   if (moderation.chatTimeoutUntil && new Date(moderation.chatTimeoutUntil).getTime() > Date.now()) {
     throw new Error('You are timed out from public chat until ' + new Date(moderation.chatTimeoutUntil).toLocaleString());
   }
   const normalized = String(channel || '').trim().toLowerCase();
-  const cleanChannel = ['chat-1', 'chat-2', 'announcements'].includes(normalized) ? normalized : 'chat-1';
-  const cleanContent = filterProfanity((content || '').trim());
-  if (!cleanContent) {
+  const cleanChannel = (PUBLIC_CHANNELS as readonly string[]).includes(normalized) ? normalized : 'chat-1';
+
+  const requestedMediaId = options?.mediaId ? String(options.mediaId).trim() : '';
+  const verifiedMediaUrl = options?.verifiedMediaUrl ? String(options.verifiedMediaUrl).trim() : '';
+  if ((requestedMediaId || verifiedMediaUrl) && cleanChannel !== 'media') {
+    throw new Error('Pictures can only be sent in #media.');
+  }
+
+  const rawText = String(content || '').trim();
+  const hadRawMediaToken = hasMediaToken(rawText);
+  if (hadRawMediaToken && cleanChannel !== 'media') {
+    throw new Error('Pictures can only be sent in #media.');
+  }
+
+  // Always strip user-supplied raw media tokens so only verified media IDs can be attached
+  const strippedText = stripMediaTokens(rawText);
+  const cleanText = filterProfanity(strippedText);
+
+  let attachedMediaToken = '';
+  if (cleanChannel === 'media') {
+    if (requestedMediaId) {
+      const exists = await chatMediaExists(requestedMediaId);
+      if (!exists) throw new Error('Uploaded picture could not be found. Please upload again.');
+      attachedMediaToken = `[[img:/api/chat/media/${requestedMediaId}]]`;
+    } else if (verifiedMediaUrl && /^\/api\/chat\/media\/[a-zA-Z0-9_-]{12,64}$/.test(verifiedMediaUrl)) {
+      const mid = verifiedMediaUrl.split('/').pop() || '';
+      const exists = await chatMediaExists(mid);
+      if (!exists) throw new Error('Picture could not be found.');
+      attachedMediaToken = `[[img:${verifiedMediaUrl}]]`;
+    }
+  }
+
+  if (!cleanText && !attachedMediaToken) {
     throw new Error('Message content cannot be empty');
   }
 
+  const [user, profilesList] = await withDbRetry(() => Promise.all([
+    getUserById(userId),
+    getUserProfiles(userId),
+  ]));
+
   // Enforce read-only for announcements channel
   if (cleanChannel === 'announcements') {
-    const user = await getUserById(userId);
     const isOwner = user?.role === 'owner' || isUserAdmin(user);
     if (!isOwner) {
       throw new Error('Announcements is a read-only channel. Only the owner can post announcements.');
     }
   }
 
-  const inserted = await db.insert(publicMessages).values({
+  const replyPrefix = options?.replyToId
+    ? await buildVerifiedReplyPrefix('public', options.replyToId, { channel: cleanChannel })
+    : '';
+  const bodyWithMedia = attachedMediaToken
+    ? (cleanText ? `${cleanText}\n${attachedMediaToken}` : attachedMediaToken)
+    : cleanText;
+  const finalContent = `${replyPrefix}${bodyWithMedia}`;
+
+  const inserted = await withDbRetry(() => db.insert(publicMessages).values({
     channel: cleanChannel,
     userId,
-    content: cleanContent,
-  }).returning();
+    content: finalContent,
+  }).returning());
 
-  invalidatePublicMessagesCache(cleanChannel);
   const msg = inserted[0];
-  const user = await getUserById(userId);
-  const profilesList = await getUserProfiles(userId);
   const activeProfile = profilesList.find(p => p.isDefault) || profilesList[0];
-
-  return {
+  const formatted = {
     id: msg.id,
     channel: msg.channel,
     userId: msg.userId,
@@ -1281,7 +1710,99 @@ export async function sendPublicMessage(channel: string, userId: number, content
     profilePicture: (() => { try { const pr = JSON.parse(activeProfile?.preferences || '{}'); return typeof pr.profilePicture === 'string' ? pr.profilePicture : ''; } catch { return ''; } })(),
     content: msg.content,
     createdAt: msg.createdAt,
+    reactions: [],
   };
+
+  // Update hot cache in place so subsequent reads stay instant without an extra DB round-trip
+  const existingCache = publicMessagesCache.get(cleanChannel);
+  if (existingCache) {
+    const nextItems = existingCache.items.filter((m) => Number(m.id) !== Number(formatted.id)).concat([formatted]);
+    publicMessagesCache.set(cleanChannel, {
+      items: nextItems.slice(-200),
+      expiresAt: Date.now() + PUBLIC_CACHE_TTL_MS,
+    });
+  } else {
+    invalidatePublicMessagesCache(cleanChannel);
+  }
+
+  return formatted;
+}
+
+export async function forwardChatMessage(
+  actorUserId: number,
+  params: {
+    sourceType: 'public' | 'dm';
+    sourceId: number;
+    targetType: 'public' | 'dm';
+    targetChannel?: string;
+    targetFriendId?: number;
+    note?: string;
+  }
+) {
+  const { sourceType, sourceId, targetType, targetChannel, targetFriendId, note } = params;
+  let sourceAuthor = 'Member';
+  let sourceLabel = 'chat';
+  let rawSourceContent = '';
+
+  if (sourceType === 'public') {
+    const res = await withDbRetry(() => db.execute(sql`
+      SELECT pm.id, pm.channel, pm.content, COALESCE(u.username, 'Member') AS username
+      FROM public_messages pm
+      LEFT JOIN users u ON u.id = pm.user_id
+      WHERE pm.id = ${sourceId}
+      LIMIT 1;
+    `));
+    const row = (res.rows || [])[0] as any;
+    if (!row) throw new Error('Original message not found.');
+    sourceAuthor = String(row.username || 'Member').slice(0, 40);
+    sourceLabel = `#${row.channel || 'chat-1'}`;
+    rawSourceContent = String(row.content || '');
+  } else {
+    const res = await withDbRetry(() => db.execute(sql`
+      SELECT m.id, m.content, COALESCE(u.username, 'Member') AS username
+      FROM messages m
+      LEFT JOIN users u ON u.id = m.sender_id
+      WHERE m.id = ${sourceId}
+        AND (m.sender_id = ${actorUserId} OR m.receiver_id = ${actorUserId})
+      LIMIT 1;
+    `));
+    const row = (res.rows || [])[0] as any;
+    if (!row) throw new Error('Original message not found.');
+    sourceAuthor = String(row.username || 'Member').slice(0, 40);
+    sourceLabel = 'Direct Message';
+    rawSourceContent = String(row.content || '');
+  }
+
+  const withoutPrefixes = rawSourceContent.replace(STRUCTURED_PREFIX_RE, '');
+  const mediaMatch = MEDIA_TOKEN_EXTRACT_RE.exec(withoutPrefixes);
+  const mediaUrl = mediaMatch ? mediaMatch[1] : null;
+  const plainBody = stripMediaTokens(withoutPrefixes).trim();
+  const cleanNote = filterProfanity(stripMediaTokens(String(note || '').trim())).slice(0, 600);
+
+  if (mediaUrl && !(targetType === 'public' && String(targetChannel || '').toLowerCase() === 'media')) {
+    throw new Error('Messages with pictures can only be forwarded to #media.');
+  }
+
+  const fwdHeader = `[[f:${encodeURIComponent(sourceLabel)}|${encodeURIComponent(sourceAuthor)}]]\n`;
+  const parts: string[] = [];
+  if (cleanNote) parts.push(cleanNote);
+  if (plainBody) parts.push(plainBody);
+  const combinedText = `${fwdHeader}${parts.join('\n')}`.trim();
+
+  if (targetType === 'public') {
+    const destCh = (PUBLIC_CHANNELS as readonly string[]).includes(String(targetChannel || '').toLowerCase())
+      ? String(targetChannel || '').toLowerCase()
+      : 'chat-1';
+    const message = await sendPublicMessage(destCh, actorUserId, combinedText, {
+      verifiedMediaUrl: mediaUrl,
+    });
+    return { targetType: 'public' as const, channel: destCh, message };
+  } else {
+    const fid = Number(targetFriendId);
+    if (!Number.isInteger(fid) || fid <= 0) throw new Error('Choose a valid friend.');
+    const message = await sendDirectMessage(actorUserId, fid, combinedText);
+    return { targetType: 'dm' as const, friendId: fid, message };
+  }
 }
 
 export async function deletePublicMessage(userId: number, messageId: number, isAdmin: boolean) {
@@ -1297,7 +1818,17 @@ export async function deletePublicMessage(userId: number, messageId: number, isA
         channel: publicMessages.channel,
       });
   const row = rows[0] || null;
-  invalidatePublicMessagesCache(row?.channel);
+  if (row?.channel) {
+    const entry = publicMessagesCache.get(row.channel);
+    if (entry) {
+      publicMessagesCache.set(row.channel, {
+        items: entry.items.filter((m) => Number(m.id) !== Number(row.id)),
+        expiresAt: entry.expiresAt,
+      });
+    }
+  } else {
+    invalidatePublicMessagesCache();
+  }
   return {
     success: true,
     id: row ? row.id : messageId,
@@ -1306,9 +1837,21 @@ export async function deletePublicMessage(userId: number, messageId: number, isA
 }
 
 export async function editPublicMessage(userId: number, messageId: number, content: string) {
-  const clean = filterProfanity((content || '').trim());
-  if (!clean) throw new Error('Message content cannot be empty');
-  const rows = await db.update(publicMessages).set({ content: clean }).where(
+  const cleanBody = filterProfanity(stripMediaTokens((content || '').trim()));
+  const existing = await db.select({ content: publicMessages.content, channel: publicMessages.channel }).from(publicMessages).where(
+    and(eq(publicMessages.id, messageId), eq(publicMessages.userId, userId))
+  ).limit(1);
+  const existingRow = existing[0] || null;
+  const existingContent = existingRow ? String(existingRow.content || '') : '';
+  const prefixMatch = STRUCTURED_PREFIX_RE.exec(existingContent);
+  const existingImgToken = existingRow?.channel === 'media' ? extractMediaToken(existingContent) : null;
+  if (!cleanBody && !existingImgToken) throw new Error('Message content cannot be empty');
+  const nextBody = existingImgToken
+    ? (cleanBody ? `${cleanBody}\n${existingImgToken}` : existingImgToken)
+    : cleanBody;
+  const finalContent = `${prefixMatch ? prefixMatch[0] : ''}${nextBody}`;
+
+  const rows = await db.update(publicMessages).set({ content: finalContent }).where(
     and(eq(publicMessages.id, messageId), eq(publicMessages.userId, userId))
   ).returning({
     id: publicMessages.id,
@@ -1316,12 +1859,22 @@ export async function editPublicMessage(userId: number, messageId: number, conte
     content: publicMessages.content,
   });
   const row = rows[0] || null;
-  invalidatePublicMessagesCache(row?.channel);
+  if (row?.channel) {
+    const entry = publicMessagesCache.get(row.channel);
+    if (entry) {
+      publicMessagesCache.set(row.channel, {
+        items: entry.items.map((m) => Number(m.id) === Number(row.id) ? { ...m, content: row.content, isEdited: true } : m),
+        expiresAt: entry.expiresAt,
+      });
+    }
+  } else {
+    invalidatePublicMessagesCache();
+  }
   return {
     success: true,
     id: row ? row.id : messageId,
     channel: row ? row.channel : null,
-    content: row ? row.content : clean,
+    content: row ? row.content : finalContent,
   };
 }
 
@@ -1626,6 +2179,7 @@ export async function updateUserRole(targetUserId: number, rolesInput: string | 
   if (updated.length === 0) {
     throw new Error('User not found');
   }
+  invalidatePublicMessagesCache();
   return {
     ...updated[0],
     roles: parseRoles(updated[0].role)
@@ -1810,7 +2364,7 @@ export async function getAllUsersForOwner() {
 
 export async function sendOfficialBotMessage(channel: string, content: string) {
   await ensureChatTables();
-  const cleanChannel = ['chat-1', 'chat-2', 'announcements'].includes(channel) ? channel : 'chat-1';
+  const cleanChannel = (PUBLIC_CHANNELS as readonly string[]).includes(channel) ? channel : 'chat-1';
   let sysUser = await db.select().from(users).where(eq(users.username, 'TSW Official')).limit(1);
   let sysId: number;
   if (sysUser.length > 0) {
@@ -1848,31 +2402,38 @@ export async function sendOfficialBotMessage(channel: string, content: string) {
     avatar: 'lightning',
     content: msg.content,
     createdAt: msg.createdAt,
+    reactions: [],
   };
 }
 
-
-
-// Chat enhancements are temporarily disabled until their Drizzle schema
-// migration is applied to the production database. Keep these safe fallbacks
-// so optional chat UI polling cannot prevent message history from loading.
 export async function toggleMessageReaction(userId: number, type: 'dm' | 'public', messageId: number, emoji: string) {
   await ensureChatTables();
   const cleanEmoji = String(emoji || '').trim().slice(0, 16);
   if (!cleanEmoji || !messageId) throw new Error('Choose a valid reaction.');
-  const table = type === 'dm' ? 'messages' : 'public_messages';
-  const owned = await db.execute(type === 'dm'
-    ? sql`SELECT id FROM messages WHERE id = ${messageId} AND (sender_id = ${userId} OR receiver_id = ${userId}) LIMIT 1`
-    : sql`SELECT id FROM public_messages WHERE id = ${messageId} LIMIT 1`);
-  if (!owned.rows?.length) throw new Error('Message not found.');
+  let publicChannel: string | null = null;
+  if (type === 'dm') {
+    const owned = await db.execute(sql`SELECT id FROM messages WHERE id = ${messageId} AND (sender_id = ${userId} OR receiver_id = ${userId}) LIMIT 1`);
+    if (!owned.rows?.length) throw new Error('Message not found.');
+  } else {
+    const owned = await db.execute(sql`SELECT id, channel FROM public_messages WHERE id = ${messageId} LIMIT 1`);
+    if (!owned.rows?.length) throw new Error('Message not found.');
+    publicChannel = (owned.rows[0] as any).channel || null;
+  }
   const existing = await db.execute(sql`SELECT id FROM chat_message_reactions WHERE message_type = ${type} AND message_id = ${messageId} AND user_id = ${userId} AND emoji = ${cleanEmoji} LIMIT 1`);
   if (existing.rows?.length) {
     await db.execute(sql`DELETE FROM chat_message_reactions WHERE id = ${(existing.rows[0] as any).id}`);
   } else {
     await db.execute(sql`INSERT INTO chat_message_reactions (message_type,message_id,user_id,emoji) VALUES (${type},${messageId},${userId},${cleanEmoji}) ON CONFLICT DO NOTHING`);
   }
-  const result = await db.execute(sql`SELECT emoji, count(*)::int AS count, bool_or(user_id = ${userId}) AS mine FROM chat_message_reactions WHERE message_type = ${type} AND message_id = ${messageId} GROUP BY emoji ORDER BY emoji`);
-  return result.rows || [];
+  const map = await getReactionsMapForMessages(type, [messageId]);
+  const reactions = (map.get(messageId) || []).map((r) => ({
+    ...r,
+    mine: r.userIds.includes(userId),
+  }));
+  if (type === 'public') {
+    updatePublicCacheMessageReactions(publicChannel, messageId, reactions.map(({ emoji: e, count, userIds }) => ({ emoji: e, count, userIds })));
+  }
+  return reactions;
 }
 export async function updateChatPresence(userId: number) {
   await ensureChatTables();
@@ -2055,202 +2616,9 @@ export async function dismissUserAlert(userId: number, alertId: number) {
   return { success: true };
 }
 
-export type AdsProvider = 'adsense' | 'adsterra' | 'custom_script' | 'sponsor';
-
-export interface AdsConfig {
-  enabled: boolean;
-  provider: AdsProvider;
-  adsenseClient: string;
-  adsenseHomeSlot: string;
-  adsenseAppsSlot: string;
-  adsenseAutoAds: boolean;
-  bannerScriptUrl: string;
-  bannerKey: string;
-  bannerWidth: number;
-  bannerHeight: number;
-  nativeScriptUrl: string;
-  nativeContainerId: string;
-  sponsorTitle: string;
-  sponsorBody: string;
-  sponsorUrl: string;
-  sponsorCta: string;
-  showOnHome: boolean;
-  showOnApps: boolean;
-  hideForStaff: boolean;
-  adsTxt: string;
-}
-
-const DEFAULT_ADS_CONFIG: AdsConfig = {
-  enabled: true,
-  provider: 'adsense',
-  adsenseClient: (process.env.ADSENSE_CLIENT_ID || 'ca-pub-2213947555561870').trim(),
-  adsenseHomeSlot: (process.env.ADSENSE_HOME_SLOT || '').trim(),
-  adsenseAppsSlot: (process.env.ADSENSE_APPS_SLOT || '').trim(),
-  adsenseAutoAds: true,
-  bannerScriptUrl: (process.env.ADSTERRA_BANNER_URL || '').trim(),
-  bannerKey: (process.env.ADSTERRA_BANNER_KEY || '').trim(),
-  bannerWidth: 728,
-  bannerHeight: 90,
-  nativeScriptUrl: '',
-  nativeContainerId: '',
-  sponsorTitle: '',
-  sponsorBody: '',
-  sponsorUrl: '',
-  sponsorCta: 'Learn More',
-  showOnHome: true,
-  showOnApps: true,
-  hideForStaff: false,
-  adsTxt: 'google.com, pub-2213947555561870, DIRECT, f08c47fec0942fa0',
-};
-
-function sanitizeHttpsUrl(raw: unknown, maxLen = 500): string {
-  const s = String(raw ?? '').trim().slice(0, maxLen);
-  if (!s) return '';
-  try {
-    const u = new URL(s);
-    if (u.protocol !== 'https:') return '';
-    return u.toString();
-  } catch {
-    return '';
-  }
-}
-
-function sanitizeIdentifier(raw: unknown, pattern: RegExp, maxLen = 80): string {
-  const s = String(raw ?? '').trim().slice(0, maxLen);
-  return pattern.test(s) ? s : '';
-}
-
-export function sanitizeAdsConfig(input: Partial<AdsConfig> | Record<string, any>): AdsConfig {
-  const src = input && typeof input === 'object' ? input : {};
-  const allowedProviders: AdsProvider[] = ['adsense', 'adsterra', 'custom_script', 'sponsor'];
-  const provider: AdsProvider = allowedProviders.includes(src.provider as AdsProvider)
-    ? (src.provider as AdsProvider)
-    : 'adsense';
-
-  const rawClient = String(src.adsenseClient ?? '').trim();
-  const normalizedClient = rawClient && /^pub-\d{10,20}$/.test(rawClient) ? `ca-${rawClient}` : rawClient;
-  const adsenseClient = sanitizeIdentifier(normalizedClient, /^ca-pub-\d{10,20}$/, 32);
-  const adsenseHomeSlot = sanitizeIdentifier(src.adsenseHomeSlot, /^\d{6,18}$/, 24);
-  const adsenseAppsSlot = sanitizeIdentifier(src.adsenseAppsSlot, /^\d{6,18}$/, 24);
-
-  const bannerWidth = Math.min(970, Math.max(160, Number(src.bannerWidth) || 728));
-  const bannerHeight = Math.min(280, Math.max(50, Number(src.bannerHeight) || 90));
-
-  const adsTxtLines = String(src.adsTxt ?? '')
-    .split(/\r?\n/)
-    .map((line) => line.replace(/[^\x20-\x7E]/g, '').trim())
-    .filter(Boolean)
-    .slice(0, 64);
-
-  return {
-    enabled: Boolean(src.enabled),
-    provider,
-    adsenseClient,
-    adsenseHomeSlot,
-    adsenseAppsSlot,
-    adsenseAutoAds: Boolean(src.adsenseAutoAds),
-    bannerScriptUrl: sanitizeHttpsUrl(src.bannerScriptUrl),
-    bannerKey: sanitizeIdentifier(src.bannerKey, /^[a-zA-Z0-9_-]{8,80}$/, 80),
-    bannerWidth,
-    bannerHeight,
-    nativeScriptUrl: sanitizeHttpsUrl(src.nativeScriptUrl),
-    nativeContainerId: sanitizeIdentifier(src.nativeContainerId, /^[a-zA-Z0-9_-]{4,80}$/, 80),
-    sponsorTitle: String(src.sponsorTitle ?? '').trim().slice(0, 80),
-    sponsorBody: String(src.sponsorBody ?? '').trim().slice(0, 160),
-    sponsorUrl: sanitizeHttpsUrl(src.sponsorUrl),
-    sponsorCta: (String(src.sponsorCta ?? '').trim().slice(0, 28) || 'Visit Sponsor'),
-    showOnHome: src.showOnHome !== undefined ? Boolean(src.showOnHome) : true,
-    showOnApps: src.showOnApps !== undefined ? Boolean(src.showOnApps) : true,
-    hideForStaff: Boolean(src.hideForStaff),
-    adsTxt: adsTxtLines.join('\n'),
-  };
-}
-
-let siteSettingsReady = false;
-let siteSettingsPromise: Promise<void> | null = null;
-let adsConfigCache: { value: AdsConfig; expiresAt: number } | null = null;
-const ADS_CONFIG_CACHE_TTL_MS = 30 * 1000;
-
 export async function ensureSiteSettingsTable() {
-  if (siteSettingsReady) return;
-  if (!siteSettingsPromise) {
-    siteSettingsPromise = (async () => {
-      try {
-        const chk: any = await db.execute(sql`SELECT to_regclass('public.site_settings') AS tbl;`);
-        const rows = Array.isArray(chk) ? chk : (chk?.rows || []);
-        if (rows[0]?.tbl) {
-          siteSettingsReady = true;
-          return;
-        }
-      } catch {}
-      try {
-        await db.execute(sql`
-          CREATE TABLE IF NOT EXISTS site_settings (
-            key text PRIMARY KEY,
-            value text NOT NULL DEFAULT '{}',
-            updated_at timestamptz NOT NULL DEFAULT NOW()
-          );
-        `);
-        siteSettingsReady = true;
-      } catch {
-        siteSettingsReady = false;
-      }
-    })().finally(() => {
-      if (!siteSettingsReady) siteSettingsPromise = null;
-    });
-  }
-  await siteSettingsPromise;
-}
-
-export async function getAdsConfig(): Promise<AdsConfig> {
-  const now = Date.now();
-  if (adsConfigCache && adsConfigCache.expiresAt > now) {
-    return adsConfigCache.value;
-  }
-  await ensureSiteSettingsTable();
-  try {
-    const rows = await db
-      .select({ value: siteSettings.value })
-      .from(siteSettings)
-      .where(eq(siteSettings.key, 'ads_config'))
-      .limit(1);
-    const rawVal = rows[0]?.value;
-    let parsed: Record<string, any> | null = null;
-    if (typeof rawVal === 'string') {
-      parsed = JSON.parse(rawVal);
-    } else if (rawVal && typeof rawVal === 'object') {
-      parsed = rawVal as Record<string, any>;
-    }
-    const merged = parsed
-      ? sanitizeAdsConfig({ ...DEFAULT_ADS_CONFIG, ...parsed })
-      : sanitizeAdsConfig(DEFAULT_ADS_CONFIG);
-    adsConfigCache = { value: merged, expiresAt: now + ADS_CONFIG_CACHE_TTL_MS };
-    return merged;
-  } catch {
-    return sanitizeAdsConfig(DEFAULT_ADS_CONFIG);
-  }
-}
-
-export async function saveAdsConfig(input: Partial<AdsConfig> | Record<string, any>): Promise<AdsConfig> {
-  await ensureSiteSettingsTable();
-  const clean = sanitizeAdsConfig(input);
-  const serialized = JSON.stringify(clean);
-  await db
-    .insert(siteSettings)
-    .values({
-      key: 'ads_config',
-      value: serialized,
-      updatedAt: new Date(),
-    })
-    .onConflictDoUpdate({
-      target: siteSettings.key,
-      set: {
-        value: serialized,
-        updatedAt: new Date(),
-      },
-    });
-  adsConfigCache = { value: clean, expiresAt: Date.now() + ADS_CONFIG_CACHE_TTL_MS };
-  return clean;
+  // Provisioned via Drizzle schema (src/db/schema.ts); avoid runtime DDL.
+  return;
 }
 
 export async function getMessageMetaForWs(type: 'dm' | 'public', messageId: number): Promise<{ channel?: string; senderId?: number; receiverId?: number } | null> {
@@ -2263,40 +2631,9 @@ export async function getMessageMetaForWs(type: 'dm' | 'public', messageId: numb
   return rows[0] ? { senderId: rows[0].senderId, receiverId: rows[0].receiverId } : null;
 }
 
-let workspaceSyncReady = false;
-let workspaceSyncPromise: Promise<void> | null = null;
-
 export async function ensureWorkspaceSyncTable() {
-  if (workspaceSyncReady) return;
-  if (!workspaceSyncPromise) {
-    workspaceSyncPromise = (async () => {
-      try {
-        const chk: any = await db.execute(sql`SELECT to_regclass('public.user_workspace_sync') AS tbl;`);
-        const rows = Array.isArray(chk) ? chk : (chk?.rows || []);
-        if (rows[0]?.tbl) {
-          workspaceSyncReady = true;
-          return;
-        }
-      } catch {}
-      try {
-        await db.execute(sql`
-          CREATE TABLE IF NOT EXISTS user_workspace_sync (
-            user_id integer PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-            notes text NOT NULL DEFAULT '',
-            code_buffers text NOT NULL DEFAULT '{}',
-            pinned_apps text NOT NULL DEFAULT '{}',
-            updated_at timestamptz NOT NULL DEFAULT NOW()
-          );
-        `);
-        workspaceSyncReady = true;
-      } catch {
-        workspaceSyncReady = false;
-      }
-    })().finally(() => {
-      if (!workspaceSyncReady) workspaceSyncPromise = null;
-    });
-  }
-  await workspaceSyncPromise;
+  // Provisioned via Drizzle schema (src/db/schema.ts); avoid runtime DDL.
+  return;
 }
 
 export interface WorkspaceSyncPayload {

@@ -40,9 +40,9 @@ a.btn.main:hover { background: #7cb5ff; }
   </div>
 </main>
 
-<!-- If this page was reached through a proxied address, initialize Scramjet v2 and retry once. -->
-<script src="/register-sw.js"></script>
-<script src="/engine.js"></script>
+<!-- If this page was reached through a routed address, initialize runtime and retry once. -->
+<script src="/app/boot.js"></script>
+<script src="/app/runtime.js"></script>
 <script>
 (function () {
   var c = document.getElementById('sky'), g = c.getContext('2d'), stars = [], w, h;
@@ -65,10 +65,10 @@ a.btn.main:hover { background: #7cb5ff; }
   }
   addEventListener('resize', size); size(); requestAnimationFrame(frame);
 
-  if (location.pathname.indexOf('/~/sj/') === 0) {
+  if (location.pathname.indexOf('/lib/core/') === 0 && !/^\/lib\/core\/[^/]+\.(?:js|mjs|wasm|map|css|json)$/i.test(location.pathname)) {
     document.getElementById('t').textContent = 'Reconnecting…';
     document.getElementById('d').textContent = 'Getting the proxy ready. If this stays here, go back to TSW v2 and open the site again.';
-    var rawRest = location.pathname.replace(/^\/~\/sj\/(?:[^/]+\/)?/, '');
+    var rawRest = location.pathname.replace(/^\/lib\/core\/(?:[^/]+\/){1,2}/, '');
     var targetUrl = '';
     try { targetUrl = decodeURIComponent(rawRest); } catch (e) {}
     if (/^https?:\/\//i.test(targetUrl)) {

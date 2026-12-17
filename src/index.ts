@@ -6,6 +6,7 @@ import { promises as dnsPromises } from "node:dns";
 import { createRequire } from "node:module";
 import { readFileSync, statSync } from "node:fs";
 import { gzipSync, brotliCompressSync, constants as zlibConstants } from "node:zlib";
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "url";
 import { hostname } from "node:os";
@@ -15,8 +16,8 @@ import fastifyStatic from "@fastify/static";
 import { WebSocketServer, WebSocket } from "ws";
 
 import { scramjetPath as responseEnginePath } from "@mercuryworkshop/scramjet/path";
+import { isDatabaseQueryError } from "./db/index.ts";
 import {
-	getOrCreateUser,
 	getUserProfiles,
 	createProfile,
 	updateProfile,
@@ -33,6 +34,7 @@ import {
 	updateUserPassword,
 	computeUserBadges,
 	isRealEmailAddress,
+	ensureAuthSecret,
 	ensureUserSessionsTable,
 	getUserById,
 	getUserModerationState,
@@ -49,6 +51,7 @@ import {
 	deleteDirectMessage,
 	editDirectMessage,
 	getPublicMessages,
+	getAllPublicMessages,
 	sendPublicMessage,
 	deletePublicMessage,
 	editPublicMessage,
@@ -76,17 +79,15 @@ import {
 	parseRoles,
 	userHasRole,
 	getActiveUsersForOwner,
-	sendUserAlert,
-	getPendingUserAlerts,
-	dismissUserAlert,
 	getDatabaseTableRecords,
 	ensureSiteSettingsTable,
-	getAdsConfig,
-	saveAdsConfig,
 	getMessageMetaForWs,
 	ensureWorkspaceSyncTable,
 	getWorkspaceSync,
-	saveWorkspaceSync
+	saveWorkspaceSync,
+	saveChatMedia,
+	getChatMediaById,
+	forwardChatMessage,
 } from "./db/users.ts";
 import { verifyAuth } from "./middleware/auth.ts";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
@@ -309,7 +310,7 @@ class FastTCPSocket {
 	}
 }
 
-const VALID_PUBLIC_CHANNELS = new Set(["chat-1", "chat-2", "announcements"]);
+const VALID_PUBLIC_CHANNELS = new Set(["chat-1", "chat-2", "media", "announcements"]);
 const chatWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 });
 
 type WsClientState = {
@@ -353,10 +354,10 @@ function wsSendToUsers(userIds: number[], payload: Record<string, any>) {
 	}
 }
 
-function wsBroadcastPublic(channel: string, payload: Record<string, any>) {
+function wsBroadcastPublic(channel: string, payload: Record<string, any>, onlySubscribed = false) {
 	const clean = VALID_PUBLIC_CHANNELS.has(channel) ? channel : "chat-1";
 	for (const client of wsClients) {
-		if (client.channel === clean) {
+		if (!onlySubscribed || client.channel === clean) {
 			wsSend(client.ws, payload);
 		}
 	}
@@ -389,7 +390,7 @@ function wsBroadcastTypingContext(type: "public" | "dm", contextId: string) {
 	const usersList = getActiveTypingUsers(type, contextId);
 	const payload = { type: "chat:typing", chatType: type, contextId, users: usersList };
 	if (type === "public") {
-		wsBroadcastPublic(contextId, payload);
+		wsBroadcastPublic(contextId, payload, true);
 	} else {
 		const pair = parseDmContextIds(contextId);
 		if (pair) wsSendToUsers(pair, payload);
@@ -441,6 +442,7 @@ function wsDetachUser(state: WsClientState) {
 				wsBroadcastTypingContext(item.slice(0, sep) as "public" | "dm", item.slice(sep + 1));
 			}
 			wsNotifyFriendsPresence(prevUid, false);
+			broadcastPartyPresenceForUser(prevUid);
 		}
 	}
 }
@@ -560,17 +562,14 @@ chatWss.on("connection", (ws) => {
 				touchChatPresenceThrottled(session.userId).catch(() => {});
 				if (!wasAttached && firstSocketForUser) {
 					wsNotifyFriendsPresence(session.userId, true);
+					broadcastPartyPresenceForUser(session.userId);
 				}
-				Promise.all([
-					getUnreadNotifications(session.userId).catch(() => null),
-					getPendingUserAlerts(session.userId).catch(() => []),
-				]).then(([notifs, alerts]) => {
-					if (!wsClients.has(state) || state.userId !== session.userId) return;
-					if (notifs) wsSend(ws, { type: "chat:notifications", success: true, ...notifs });
-					if (Array.isArray(alerts) && alerts.length > 0) {
-						wsSend(ws, { type: "user:alert", alert: alerts[0], alerts });
-					}
-				});
+				getUnreadNotifications(session.userId)
+					.catch(() => null)
+					.then((notifs) => {
+						if (!wsClients.has(state) || state.userId !== session.userId) return;
+						if (notifs) wsSend(ws, { type: "chat:notifications", success: true, ...notifs });
+					});
 			} catch {
 				if (state.authSeq === seq) {
 					wsDetachUser(state);
@@ -671,9 +670,9 @@ const fastify = Fastify({
 				// Match pathname so query parameters from proxies/CDNs do not block valid stream upgrades.
 				let upgradePath = "";
 				try { upgradePath = new URL(req.url || "/", "http://localhost").pathname; } catch (e) {}
-				if (upgradePath === "/server-response/stream/") {
+				if (upgradePath === "/app/stream/") {
 					// Normalize URL so wisp-js ServerConnection always matches even if query parameters were appended.
-					req.url = "/server-response/stream/";
+					req.url = "/app/stream/";
 					socket.setKeepAlive(true, 15_000);
 					socket.setNoDelay(true);
 					responseRelay.routeRequest(req, socket, head, {
@@ -737,6 +736,12 @@ function sendPublicCachedAsset(fileName, contentType, cacheControl, req, reply) 
 }
 
 fastify.addHook("onSend", async (req, reply, payload) => {
+	if (!reply.getHeader("referrer-policy")) {
+		reply.header("Referrer-Policy", "same-origin");
+	}
+	if (!reply.getHeader("x-content-type-options")) {
+		reply.header("X-Content-Type-Options", "nosniff");
+	}
 	if (req.method !== "GET" || reply.statusCode !== 200 || req.headers.range) return payload;
 	if (reply.getHeader("content-encoding")) return payload;
 	const acceptEncoding = String(req.headers["accept-encoding"] || "");
@@ -759,24 +764,35 @@ fastify.addHook("onSend", async (req, reply, payload) => {
 });
 
 fastify.get("/", async (req, reply) => sendPublicCachedAsset("index.html", "text/html; charset=utf-8", "no-cache", req, reply));
-fastify.get("/index.html", async (req, reply) => sendPublicCachedAsset("index.html", "text/html; charset=utf-8", "no-cache", req, reply));
-fastify.get("/engine.js", async (req, reply) => sendPublicCachedAsset("engine.js", "application/javascript; charset=utf-8", "no-cache", req, reply));
-fastify.get("/register-sw.js", async (req, reply) => sendPublicCachedAsset("register-sw.js", "application/javascript; charset=utf-8", "no-cache", req, reply));
-fastify.get("/server-response-sw.js", async (req, reply) => sendPublicCachedAsset("server-response-sw.js", "application/javascript; charset=utf-8", "no-cache", req, reply));
-fastify.get("/sw.js", async (req, reply) => sendPublicCachedAsset("sw.js", "application/javascript; charset=utf-8", "no-cache", req, reply));
+fastify.get("/index.html", async (req, reply) => {
+	const rawUrl = String(req.url || "");
+	const qIdx = rawUrl.indexOf("?");
+	const qs = qIdx >= 0 ? rawUrl.slice(qIdx) : "";
+	return reply.redirect("/" + qs, 301);
+});
+fastify.get("/app/runtime.js", async (req, reply) => sendPublicCachedAsset("app/runtime.js", "application/javascript; charset=utf-8", "no-cache", req, reply));
+fastify.get("/app/boot.js", async (req, reply) => sendPublicCachedAsset("app/boot.js", "application/javascript; charset=utf-8", "no-cache", req, reply));
+fastify.get("/app/worker.js", async (req, reply) => {
+	reply.header("Service-Worker-Allowed", "/");
+	return sendPublicCachedAsset("app/worker.js", "application/javascript; charset=utf-8", "no-cache", req, reply);
+});
 fastify.get("/manifest.webmanifest", async (req, reply) => sendPublicCachedAsset("manifest.webmanifest", "application/manifest+json; charset=utf-8", "public, max-age=3600", req, reply));
-fastify.get("/index.css", async (req, reply) => sendPublicCachedAsset("index.css", "text/css; charset=utf-8", "public, max-age=3600", req, reply));
-fastify.get("/config.js", async (req, reply) => sendPublicCachedAsset("config.js", "application/javascript; charset=utf-8", "public, max-age=3600", req, reply));
-fastify.get("/search.js", async (req, reply) => sendPublicCachedAsset("search.js", "application/javascript; charset=utf-8", "public, max-age=3600", req, reply));
+fastify.get("/assets/main.css", async (req, reply) => sendPublicCachedAsset("assets/main.css", "text/css; charset=utf-8", "public, max-age=3600", req, reply));
+fastify.get("/app/config.js", async (req, reply) => sendPublicCachedAsset("app/config.js", "application/javascript; charset=utf-8", "public, max-age=3600", req, reply));
+fastify.get("/app/query.js", async (req, reply) => sendPublicCachedAsset("app/query.js", "application/javascript; charset=utf-8", "public, max-age=3600", req, reply));
 
 fastify.register(fastifyStatic, {
 	root: publicPath,
+	index: false,
 	decorateReply: true,
 	etag: true,
 	setHeaders: (res, filePath) => {
+		if (/\/app\/worker\.js$/i.test(filePath)) {
+			res.setHeader("Service-Worker-Allowed", "/");
+		}
 		if (
 			filePath.endsWith(".html") ||
-			/\/(?:engine|register-sw|server-response-sw|sw)\.js$/i.test(filePath)
+			/\/app\/(?:runtime|boot|worker)\.js$/i.test(filePath)
 		) {
 			res.setHeader("Cache-Control", "no-cache");
 		} else {
@@ -842,11 +858,15 @@ function warmProxyAssetEntry(rootPath: string, relativePath: string) {
 	} catch {}
 }
 
-// Serve the Scramjet v2 browser bundles and its libcurl transport with Brotli/Gzip + ETag caching.
-function sendProxyPackageAsset(rootPath, relativePath, req, reply) {
+// Serve the core browser bundles and transport with Brotli/Gzip + ETag caching.
+function sendProxyPackageAsset(rootPath, relativePath, req, reply, fallbackToNotFound = false) {
 	const root = path.resolve(rootPath);
-	const fullPath = path.resolve(root, String(relativePath || ""));
+	const cleanRel = String(relativePath || "");
+	const fullPath = path.resolve(root, cleanRel);
 	if (!fullPath.startsWith(root + path.sep)) {
+		if (fallbackToNotFound && !/\.(js|mjs|wasm|json|css|map)$/i.test(cleanRel)) {
+			return reply.callNotFound();
+		}
 		return reply.code(400).type("text/plain; charset=utf-8").send("Invalid asset path.");
 	}
 	try {
@@ -863,6 +883,9 @@ function sendProxyPackageAsset(rootPath, relativePath, req, reply) {
 		let etag = moduleEtagCache.get(fullPath);
 		if (!buf || !etag) {
 			const st = statSync(fullPath);
+			if (!st.isFile()) {
+				throw new Error("Not a file");
+			}
 			buf = readFileSync(fullPath);
 			etag = `W/"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
 			moduleBinCache.set(fullPath, buf);
@@ -898,14 +921,17 @@ function sendProxyPackageAsset(rootPath, relativePath, req, reply) {
 		}
 		return reply.type(types[ext] || "application/octet-stream").send(buf);
 	} catch {
-		return reply.code(404).type("text/plain; charset=utf-8").send("Proxy asset not found.");
+		if (fallbackToNotFound && !/\.(js|mjs|wasm|json|css|map)$/i.test(cleanRel)) {
+			return reply.callNotFound();
+		}
+		return reply.code(404).type("text/plain; charset=utf-8").send("Asset not found.");
 	}
 }
-fastify.get("/scram/*", async (req, reply) => sendProxyPackageAsset(responseEnginePath, req.params["*"], req, reply));
-fastify.get("/controller/*", async (req, reply) => sendProxyPackageAsset(responseControllerPath, req.params["*"], req, reply));
-fastify.get("/utils/*", async (req, reply) => sendProxyPackageAsset(responseUtilsPath, req.params["*"], req, reply));
-fastify.get("/libcurl/*", async (req, reply) => sendProxyPackageAsset(responseTransportPath, req.params["*"], req, reply));
-fastify.get("/libcurl-js/*", async (req, reply) => sendProxyPackageAsset(responseLibcurlJsPath, req.params["*"], req, reply));
+fastify.get("/lib/core/*", async (req, reply) => sendProxyPackageAsset(responseEnginePath, req.params["*"], req, reply, true));
+fastify.get("/files/ctrl/*", async (req, reply) => sendProxyPackageAsset(responseControllerPath, req.params["*"], req, reply));
+fastify.get("/files/utils/*", async (req, reply) => sendProxyPackageAsset(responseUtilsPath, req.params["*"], req, reply));
+fastify.get("/files/net/*", async (req, reply) => sendProxyPackageAsset(responseTransportPath, req.params["*"], req, reply));
+fastify.get("/files/wasm/*", async (req, reply) => sendProxyPackageAsset(responseLibcurlJsPath, req.params["*"], req, reply));
 
 fastify.get("/api/info", async (req, reply) => {
 	reply.header("Cache-Control", "no-store");
@@ -1003,18 +1029,42 @@ function extractBearerToken(req) {
 	return authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : authHeader.trim();
 }
 
-async function resolveUserId(req) {
+async function resolveOptionalAuthUserId(req, reply) {
 	const token = extractBearerToken(req);
-	if (token) {
-		const session = await validateSessionToken(token);
-		if (session && session.userId) return session.userId;
+	if (!token) return null;
+	const session = await validateSessionToken(token);
+	if (session && session.userId) return session.userId;
 
-		const verified = await verifyAuth(req.headers.authorization);
-		if (verified && verified.dbUserId) return verified.dbUserId;
-	}
-	const clientId = (req.headers["x-client-id"] || "default-voyager").toString().slice(0, 64);
-	const u = await getOrCreateUser(clientId, `${clientId}@tswv2.local`);
-	return u.id;
+	const verified = await verifyAuth(req.headers.authorization).catch(() => null);
+	if (verified && verified.dbUserId) return verified.dbUserId;
+
+	reply.code(401);
+	throw new Error("Session expired or invalid. Please sign in again.");
+}
+
+function buildDefaultGuestProfile() {
+	return {
+		id: 0,
+		userId: 0,
+		name: "Voyager",
+		avatar: "astronaut",
+		themeColor: "#5aa2ff",
+		bio: "Curator of the cosmos",
+		shortcuts: JSON.stringify([
+			{ name: "TikTok", url: "https://www.tiktok.com" },
+			{ name: "Instagram", url: "https://www.instagram.com" },
+			{ name: "GeForce NOW", url: "https://play.geforcenow.com" },
+			{ name: "Cork7", url: "https://cork7.com" }
+		]),
+		preferences: JSON.stringify({
+			searchEngine: "https://www.google.com/search?q=",
+			stars: true,
+			shoot: true,
+			bg: "stars",
+			season: "snow"
+		}),
+		isDefault: true
+	};
 }
 
 function authErrorStatus(err, reply, fallback = 400) {
@@ -1054,6 +1104,7 @@ function getClientIpKey(req) {
 
 // Authentication API (Sign Up, Login, Logout, Me)
 fastify.post("/api/auth/signup", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
 	try {
 		const rl = checkRouteRateLimit(`signup:${getClientIpKey(req)}`, 10, 60_000);
 		if (!rl.ok) {
@@ -1062,9 +1113,9 @@ fastify.post("/api/auth/signup", async (req, reply) => {
 			return { success: false, error: "Too many sign-up attempts. Please wait a minute and try again." };
 		}
 		const body = req.body || {};
-		const username = (body.username || "").trim();
-		const password = body.password || "";
-		const email = (body.email || "").trim();
+		const username = typeof body.username === "string" ? body.username.trim() : "";
+		const password = typeof body.password === "string" ? body.password : "";
+		const email = typeof body.email === "string" ? body.email.trim() : "";
 
 		if (!username || !password) {
 			reply.code(400);
@@ -1085,12 +1136,17 @@ fastify.post("/api/auth/signup", async (req, reply) => {
 		};
 	} catch (err) {
 		req.log.error(err);
+		if (isDatabaseQueryError(err)) {
+			reply.code(503);
+			return { success: false, error: "Database is waking up. Please try again in a moment." };
+		}
 		reply.code(400);
 		return { success: false, error: err.message || "Failed to create account" };
 	}
 });
 
 fastify.post("/api/auth/login", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
 	try {
 		const rl = checkRouteRateLimit(`login:${getClientIpKey(req)}`, 15, 60_000);
 		if (!rl.ok) {
@@ -1099,8 +1155,8 @@ fastify.post("/api/auth/login", async (req, reply) => {
 			return { success: false, error: "Too many sign-in attempts. Please wait a minute and try again." };
 		}
 		const body = req.body || {};
-		const username = (body.username || "").trim();
-		const password = body.password || "";
+		const username = typeof body.username === "string" ? body.username.trim() : "";
+		const password = typeof body.password === "string" ? body.password : "";
 
 		if (!username || !password) {
 			reply.code(400);
@@ -1108,6 +1164,11 @@ fastify.post("/api/auth/login", async (req, reply) => {
 		}
 
 		const result = await loginUser(username, password, getSessionContext(req));
+		const moderation = await getUserModerationState(result.user.id);
+		if (moderation.banned) {
+			reply.code(403);
+			return { success: false, error: "This account has been banned from TSW." };
+		}
 		const isOwner = isUserAdmin(result.user);
 		return {
 			success: true,
@@ -1121,6 +1182,10 @@ fastify.post("/api/auth/login", async (req, reply) => {
 		};
 	} catch (err) {
 		req.log.error(err);
+		if (isDatabaseQueryError(err)) {
+			reply.code(503);
+			return { success: false, error: "Database is waking up. Please try signing in again in a moment." };
+		}
 		reply.code(401);
 		return { success: false, error: err.message || "Invalid credentials" };
 	}
@@ -1177,7 +1242,8 @@ fastify.get("/api/auth/me", async (req, reply) => {
 		return { success: true, authenticated: false };
 	} catch (err) {
 		req.log.error(err);
-		return { success: false, authenticated: false };
+		reply.code(503);
+		return { success: false, authenticated: false, retryable: true, error: "Temporary authentication service error" };
 	}
 });
 
@@ -1185,7 +1251,10 @@ fastify.get("/api/auth/me", async (req, reply) => {
 fastify.get("/api/profiles", async (req, reply) => {
 	reply.header("Cache-Control", "no-store");
 	try {
-		const userId = await resolveUserId(req);
+		const userId = await resolveOptionalAuthUserId(req, reply);
+		if (!userId) {
+			return { success: true, guest: true, profiles: [buildDefaultGuestProfile()] };
+		}
 		let list = await getUserProfiles(userId);
 		if (list.length === 0) {
 			const initial = await createProfile(userId, {
@@ -1213,14 +1282,16 @@ fastify.get("/api/profiles", async (req, reply) => {
 		return { success: true, profiles: list };
 	} catch (err) {
 		req.log.error(err);
-		reply.code(500);
-		return { success: false, error: "Database operation failed" };
+		const code = authErrorStatus(err, reply, 500);
+		reply.code(code);
+		return { success: false, error: code === 401 ? (err.message || "Session expired or invalid.") : "Database operation failed" };
 	}
 });
 
 fastify.post("/api/profiles", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
 	try {
-		const userId = await resolveUserId(req);
+		const userId = await getAuthUserId(req, reply);
 		const body = req.body || {};
 		if (!body.name || !body.name.trim()) {
 			reply.code(400);
@@ -1238,14 +1309,16 @@ fastify.post("/api/profiles", async (req, reply) => {
 		return { success: true, profile };
 	} catch (err) {
 		req.log.error(err);
-		reply.code(500);
-		return { success: false, error: "Failed to create profile" };
+		const code = authErrorStatus(err, reply, 500);
+		reply.code(code);
+		return { success: false, error: code < 500 ? err.message : "Failed to create profile" };
 	}
 });
 
 fastify.put("/api/profiles/:id", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
 	try {
-		const userId = await resolveUserId(req);
+		const userId = await getAuthUserId(req, reply);
 		const profileId = parseInt(req.params.id, 10);
 		if (isNaN(profileId)) {
 			reply.code(400);
@@ -1260,14 +1333,16 @@ fastify.put("/api/profiles/:id", async (req, reply) => {
 		return { success: true, profile: updated };
 	} catch (err) {
 		req.log.error(err);
-		reply.code(500);
-		return { success: false, error: "Failed to update profile" };
+		const code = authErrorStatus(err, reply, 500);
+		reply.code(code);
+		return { success: false, error: code < 500 ? err.message : "Failed to update profile" };
 	}
 });
 
 fastify.delete("/api/profiles/:id", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
 	try {
-		const userId = await resolveUserId(req);
+		const userId = await getAuthUserId(req, reply);
 		const profileId = parseInt(req.params.id, 10);
 		if (isNaN(profileId)) {
 			reply.code(400);
@@ -1281,8 +1356,9 @@ fastify.delete("/api/profiles/:id", async (req, reply) => {
 		return { success: true, deletedId: profileId };
 	} catch (err) {
 		req.log.error(err);
-		reply.code(500);
-		return { success: false, error: "Failed to delete profile" };
+		const code = authErrorStatus(err, reply, 500);
+		reply.code(code);
+		return { success: false, error: code < 500 ? err.message : "Failed to delete profile" };
 	}
 });
 
@@ -2202,7 +2278,7 @@ fastify.post("/api/friends", async (req, reply) => {
 		if (friend && friend.friendId) {
 			wsSendToUsers([userId, Number(friend.friendId)], { type: "chat:friends:changed" });
 		}
-		return { success: true, friend };
+		return { success: true, status: friend?.status || "pending", friend };
 	} catch (err) {
 		const code = reply.statusCode >= 400 ? reply.statusCode : (err.message.includes("not found") ? 404 : 400);
 		reply.code(code);
@@ -2248,6 +2324,7 @@ fastify.get("/api/messages/:friendId", async (req, reply) => {
 });
 
 fastify.post("/api/messages/:friendId", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
 	try {
 		const userId = await getAuthUserId(req, reply);
 		const dmRl = checkRouteRateLimit(`dm:${userId}`, 30, 60_000);
@@ -2259,9 +2336,13 @@ fastify.post("/api/messages/:friendId", async (req, reply) => {
 		const friendId = parseInt(req.params.friendId, 10);
 		const body = req.body || {};
 		const content = (body.content || "").toString().trim();
-		if (isNaN(friendId)) {
+		if (isNaN(friendId) || friendId <= 0) {
 			reply.code(400);
 			return { success: false, error: "Invalid friend ID" };
+		}
+		if (friendId === userId) {
+			reply.code(400);
+			return { success: false, error: "You cannot send direct messages to yourself." };
 		}
 		if (!content) {
 			reply.code(400);
@@ -2271,7 +2352,10 @@ fastify.post("/api/messages/:friendId", async (req, reply) => {
 			reply.code(413);
 			return { success: false, error: "Message is too long (max 4,000 characters)" };
 		}
-		const message = await sendDirectMessage(userId, friendId, content);
+		const replyToId = body.replyToId ? parseInt(String(body.replyToId), 10) : null;
+		const message = await sendDirectMessage(userId, friendId, content, {
+			replyToId: Number.isInteger(replyToId) && replyToId > 0 ? replyToId : null,
+		});
 		const dmCtx = `${Math.min(userId, friendId)}-${Math.max(userId, friendId)}`;
 		wsClearUserTypingInContext(userId, "dm", dmCtx);
 		wsSendToUsers([userId, friendId], {
@@ -2290,21 +2374,33 @@ fastify.post("/api/messages/:friendId", async (req, reply) => {
 	}
 });
 
-// Public Channels API Routes (chat-1, chat-2, announcements)
+// Public Channels API Routes (chat-1, chat-2, media, announcements)
+fastify.get("/api/public-messages", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
+	try {
+		const channels = await getAllPublicMessages();
+		return { success: true, channels };
+	} catch (err) {
+		reply.code(503);
+		return { success: false, retryable: true, error: err?.message || "Could not load chat channels right now." };
+	}
+});
+
 fastify.get("/api/public-messages/:channel", async (req, reply) => {
 	reply.header("Cache-Control", "no-store");
 	try {
 		const rawChannel = (req.params.channel || "chat-1").toString().trim().toLowerCase();
-		const channel = ["chat-1", "chat-2", "announcements"].includes(rawChannel) ? rawChannel : "chat-1";
+		const channel = VALID_PUBLIC_CHANNELS.has(rawChannel) ? rawChannel : "chat-1";
 		const messages = await getPublicMessages(channel);
 		return { success: true, channel, messages };
 	} catch (err) {
-		reply.code(400);
-		return { success: false, error: err.message };
+		reply.code(503);
+		return { success: false, retryable: true, error: err?.message || "Could not load channel messages right now." };
 	}
 });
 
 fastify.post("/api/public-messages/:channel", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
 	try {
 		const pubRl = checkRouteRateLimit(`pub:${getClientIpKey(req)}`, 30, 60_000);
 		if (!pubRl.ok) {
@@ -2313,7 +2409,7 @@ fastify.post("/api/public-messages/:channel", async (req, reply) => {
 			return { success: false, error: "Slow down! Please wait a moment before sending another message." };
 		}
 		const rawChannel = (req.params.channel || "chat-1").toString().trim().toLowerCase();
-		const channel = ["chat-1", "chat-2", "announcements"].includes(rawChannel) ? rawChannel : "chat-1";
+		const channel = VALID_PUBLIC_CHANNELS.has(rawChannel) ? rawChannel : "chat-1";
 		let userId = null;
 		const token = extractBearerToken(req);
 		if (token) {
@@ -2324,9 +2420,19 @@ fastify.post("/api/public-messages/:channel", async (req, reply) => {
 					userId = existingUser.id;
 				}
 			}
+			if (!userId) {
+				const verified = await verifyAuth(req.headers.authorization).catch(() => null);
+				if (verified && verified.dbUserId) {
+					userId = verified.dbUserId;
+				}
+			}
+			if (!userId) {
+				reply.code(401);
+				return { success: false, error: "Your session expired. Please sign in again." };
+			}
 		}
 
-		// Allow guest posting in community channels (chat-1, chat-2)
+		// Allow guest posting in community channels (chat-1, chat-2, media)
 		if (!userId) {
 			if (channel === "announcements") {
 				reply.code(401);
@@ -2340,7 +2446,13 @@ fastify.post("/api/public-messages/:channel", async (req, reply) => {
 
 		const body = req.body || {};
 		const content = (body.content || "").toString().trim();
-		if (!content) {
+		const mediaId = body.mediaId ? String(body.mediaId).trim() : null;
+		const replyToId = body.replyToId ? parseInt(String(body.replyToId), 10) : null;
+		if (mediaId && channel !== "media") {
+			reply.code(400);
+			return { success: false, error: "Pictures can only be sent in #media." };
+		}
+		if (!content && !mediaId) {
 			reply.code(400);
 			return { success: false, error: "Message cannot be empty" };
 		}
@@ -2348,7 +2460,10 @@ fastify.post("/api/public-messages/:channel", async (req, reply) => {
 			reply.code(413);
 			return { success: false, error: "Message is too long (max 4,000 characters)" };
 		}
-		const message = await sendPublicMessage(channel, userId, content);
+		const message = await sendPublicMessage(channel, userId, content, {
+			replyToId: Number.isInteger(replyToId) && replyToId > 0 ? replyToId : null,
+			mediaId,
+		});
 		wsClearUserTypingInContext(userId, "public", channel);
 		wsBroadcastPublic(channel, {
 			type: "chat:public:message",
@@ -2359,6 +2474,159 @@ fastify.post("/api/public-messages/:channel", async (req, reply) => {
 	} catch (err) {
 		reply.code(authErrorStatus(err, reply));
 		return { success: false, error: err.message };
+	}
+});
+
+// #media-only picture upload & binary image serving
+fastify.post("/api/chat/media", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
+	try {
+		const mediaRl = checkRouteRateLimit(`media:${getClientIpKey(req)}`, 15, 60_000);
+		if (!mediaRl.ok) {
+			reply.header("Retry-After", String(mediaRl.retryAfterSec));
+			reply.code(429);
+			return { success: false, error: "You're uploading pictures too fast. Please wait a moment." };
+		}
+		const body = req.body || {};
+		const channel = String(body.channel || "").trim().toLowerCase();
+		if (channel !== "media") {
+			reply.code(400);
+			return { success: false, error: "Pictures can only be uploaded in #media." };
+		}
+		let userId = null;
+		const token = extractBearerToken(req);
+		if (token) {
+			const session = await validateSessionToken(token);
+			if (session && session.userId) {
+				const existingUser = await getUserById(session.userId);
+				if (existingUser) userId = existingUser.id;
+			}
+			if (!userId) {
+				const verified = await verifyAuth(req.headers.authorization).catch(() => null);
+				if (verified && verified.dbUserId) userId = verified.dbUserId;
+			}
+			if (!userId) {
+				reply.code(401);
+				return { success: false, error: "Your session expired. Please sign in again." };
+			}
+		} else {
+			const clientId = (req.headers["x-client-id"] || body.clientId || "").toString().trim() || ("guest_" + Math.random().toString(36).substring(2, 9));
+			const guestName = (body.guestName || "Guest").toString().slice(0, 30).trim() || "Guest";
+			const guestUser = await getOrCreateGuestUser(clientId, guestName);
+			userId = guestUser.id;
+		}
+		const moderation = await getUserModerationState(userId);
+		if (moderation.banned) {
+			reply.code(403);
+			return { success: false, error: "Your account is banned from TSW chat." };
+		}
+		if (moderation.chatTimeoutUntil && new Date(moderation.chatTimeoutUntil).getTime() > Date.now()) {
+			reply.code(403);
+			return { success: false, error: "You are currently timed out from public chat." };
+		}
+		const saved = await saveChatMedia(userId, String(body.dataUrl || ""));
+		return { success: true, mediaId: saved.id, url: saved.url, mimeType: saved.mimeType, sizeBytes: saved.sizeBytes };
+	} catch (err) {
+		reply.code(authErrorStatus(err, reply, 400));
+		return { success: false, error: err?.message || "Could not upload picture." };
+	}
+});
+
+fastify.get("/api/chat/media/:id", async (req, reply) => {
+	try {
+		const id = String(req.params.id || "").trim();
+		const media = await getChatMediaById(id);
+		if (!media) {
+			reply.code(404);
+			return { success: false, error: "Picture not found" };
+		}
+		reply.header("Content-Type", media.mimeType);
+		reply.header("X-Content-Type-Options", "nosniff");
+		reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
+		reply.header("Cache-Control", "public, max-age=31536000, immutable");
+		return reply.send(media.buffer);
+	} catch {
+		reply.code(500);
+		return { success: false, error: "Could not load picture" };
+	}
+});
+
+// Forward any public or DM message to a channel or friend (enforces #media-only for pictures)
+fastify.post("/api/chat/forward", async (req, reply) => {
+	reply.header("Cache-Control", "no-store");
+	try {
+		const fwdRl = checkRouteRateLimit(`fwd:${getClientIpKey(req)}`, 25, 60_000);
+		if (!fwdRl.ok) {
+			reply.header("Retry-After", String(fwdRl.retryAfterSec));
+			reply.code(429);
+			return { success: false, error: "Slow down! Please wait a moment before forwarding again." };
+		}
+		const body = req.body || {};
+		const sourceType = body.sourceType === "dm" ? "dm" : body.sourceType === "public" ? "public" : null;
+		const targetType = body.targetType === "dm" ? "dm" : body.targetType === "public" ? "public" : null;
+		const sourceId = parseInt(String(body.sourceId || ""), 10);
+		if (!sourceType || !targetType || !Number.isInteger(sourceId) || sourceId < 1) {
+			reply.code(400);
+			return { success: false, error: "Invalid forward request." };
+		}
+
+		let userId = null;
+		const token = extractBearerToken(req);
+		if (token) {
+			const session = await validateSessionToken(token);
+			if (session && session.userId) {
+				const existingUser = await getUserById(session.userId);
+				if (existingUser) userId = existingUser.id;
+			}
+			if (!userId) {
+				const verified = await verifyAuth(req.headers.authorization).catch(() => null);
+				if (verified && verified.dbUserId) userId = verified.dbUserId;
+			}
+			if (!userId) {
+				reply.code(401);
+				return { success: false, error: "Your session expired. Please sign in again." };
+			}
+		} else {
+			if (sourceType === "dm" || targetType === "dm") {
+				reply.code(401);
+				return { success: false, error: "Sign in to forward direct messages." };
+			}
+			const clientId = (req.headers["x-client-id"] || body.clientId || "").toString().trim() || ("guest_" + Math.random().toString(36).substring(2, 9));
+			const guestName = (body.guestName || "Guest").toString().slice(0, 30).trim() || "Guest";
+			const guestUser = await getOrCreateGuestUser(clientId, guestName);
+			userId = guestUser.id;
+		}
+
+		const result = await forwardChatMessage(userId, {
+			sourceType,
+			sourceId,
+			targetType,
+			targetChannel: body.targetChannel ? String(body.targetChannel).trim().toLowerCase() : undefined,
+			targetFriendId: body.targetFriendId ? parseInt(String(body.targetFriendId), 10) : undefined,
+			note: body.note ? String(body.note) : undefined,
+		});
+
+		if (result.targetType === "public" && result.channel) {
+			wsBroadcastPublic(result.channel, {
+				type: "chat:public:message",
+				channel: result.channel,
+				message: result.message,
+			});
+		} else if (result.targetType === "dm" && result.friendId) {
+			wsSendToUsers([userId, result.friendId], {
+				type: "chat:dm:message",
+				senderId: userId,
+				receiverId: result.friendId,
+				message: result.message,
+			});
+			getUnreadNotifications(result.friendId).then((notifs) => {
+				wsSendToUser(result.friendId, { type: "chat:notifications", success: true, ...notifs });
+			}).catch(() => {});
+		}
+		return { success: true, ...result };
+	} catch (err) {
+		reply.code(authErrorStatus(err, reply, 400));
+		return { success: false, error: err?.message || "Could not forward message." };
 	}
 });
 
@@ -2374,12 +2642,30 @@ fastify.post("/api/chat/reactions/:type/:id", async (req, reply) => {
       return { success: false, error: "Invalid message" };
     }
     const reactions = await toggleMessageReaction(userId, type, messageId, emoji);
+    const wireReactions = reactions.map((r: any) => ({
+      emoji: r.emoji,
+      count: Number(r.count) || 0,
+      userIds: Array.isArray(r.userIds) ? r.userIds : [],
+    }));
     getMessageMetaForWs(type, messageId).then((meta) => {
       if (!meta) return;
       if (type === "public" && meta.channel) {
-        wsBroadcastPublic(meta.channel, { type: "chat:reaction", messageType: "public", messageId, channel: meta.channel });
+        wsBroadcastPublic(meta.channel, {
+          type: "chat:reaction",
+          messageType: "public",
+          messageId,
+          channel: meta.channel,
+          reactions: wireReactions,
+        });
       } else if (type === "dm" && meta.senderId && meta.receiverId) {
-        wsSendToUsers([meta.senderId, meta.receiverId], { type: "chat:reaction", messageType: "dm", messageId, senderId: meta.senderId, receiverId: meta.receiverId });
+        wsSendToUsers([meta.senderId, meta.receiverId], {
+          type: "chat:reaction",
+          messageType: "dm",
+          messageId,
+          senderId: meta.senderId,
+          receiverId: meta.receiverId,
+          reactions: wireReactions,
+        });
       }
     }).catch(() => {});
     return { success: true, reactions };
@@ -2410,17 +2696,17 @@ fastify.post("/api/chat/presence", async (req, reply) => {
   }
 });
 
-// Combined background pulse (presence + unread DM notifications + pending owner alerts) in 1 request
+// Combined background pulse (presence + unread DM notifications) in 1 request
 fastify.post("/api/chat/pulse", async (req, reply) => {
   reply.header("Cache-Control", "no-store");
   try {
     const token = extractBearerToken(req);
     if (!token) {
-      return { success: true, authenticated: false, totalUnread: 0, bySender: {}, alerts: [] };
+      return { success: true, authenticated: false, totalUnread: 0, bySender: {} };
     }
     const session = await validateSessionToken(token);
     if (!session || !session.userId) {
-      return { success: true, authenticated: false, totalUnread: 0, bySender: {}, alerts: [] };
+      return { success: true, authenticated: false, totalUnread: 0, bySender: {} };
     }
     const moderation = await getUserModerationState(session.userId);
     if (moderation.banned) {
@@ -2429,20 +2715,18 @@ fastify.post("/api/chat/pulse", async (req, reply) => {
     }
     const body = req.body && typeof req.body === "object" ? req.body : {};
     const updatePresence = body.updatePresence !== false;
-    const [, notifs, alerts] = await Promise.all([
+    const [, notifs] = await Promise.all([
       updatePresence ? touchChatPresenceThrottled(session.userId).catch(() => {}) : Promise.resolve(),
       getUnreadNotifications(session.userId).catch(() => ({ totalUnread: 0, bySender: {} })),
-      getPendingUserAlerts(session.userId).catch(() => []),
     ]);
     return {
       success: true,
       authenticated: true,
       totalUnread: notifs.totalUnread || 0,
       bySender: notifs.bySender || {},
-      alerts: Array.isArray(alerts) ? alerts : [],
     };
   } catch (err) {
-    return { success: false, authenticated: false, totalUnread: 0, bySender: {}, alerts: [] };
+    return { success: false, authenticated: false, totalUnread: 0, bySender: {} };
   }
 });
 
@@ -3045,48 +3329,6 @@ fastify.get("/api/owner/active-users", async (req, reply) => {
   }
 });
 
-// Owner Only: Send high-priority user alert popup
-fastify.post("/api/owner/send-alert", async (req, reply) => {
-  reply.header("Cache-Control", "no-store");
-  try {
-    const uid = await getAuthUserId(req, reply);
-    const user = await getUserById(uid);
-    if (!isUserAdmin(user)) {
-      reply.code(403);
-      return { success: false, error: "Owner access required." };
-    }
-    const body = req.body || {};
-    const targetUserId = parseInt(body.targetUserId, 10);
-    const message = String(body.message || "").trim().slice(0, 1000);
-    if (!Number.isInteger(targetUserId) || targetUserId < 1) {
-      reply.code(400);
-      return { success: false, error: "Please select an active member." };
-    }
-    if (!message) {
-      reply.code(400);
-      return { success: false, error: "Alert message cannot be empty." };
-    }
-    const result = await sendUserAlert(uid, targetUserId, message);
-    if (!result.success || !result.delivered) {
-      reply.code(400);
-      return result;
-    }
-    wsSendToUser(targetUserId, {
-      type: "user:alert",
-      alert: {
-        id: result.alertId,
-        message,
-        sender: user?.username || "Owner",
-        createdAt: result.createdAt || new Date().toISOString(),
-      },
-    });
-    return result;
-  } catch (err) {
-    reply.code(authErrorStatus(err, reply));
-    return { success: false, error: err.message };
-  }
-});
-
 // Authenticated User: Cloud-Synced Workspace (Notes, Code Lab buffers, Pinned Apps)
 fastify.get("/api/workspace/sync", async (req, reply) => {
   reply.header("Cache-Control", "no-store");
@@ -3130,139 +3372,6 @@ fastify.put("/api/workspace/sync", async (req, reply) => {
   }
 });
 
-// Authenticated User: Check for pending alerts
-fastify.get("/api/users/me/alerts", async (req, reply) => {
-  reply.header("Cache-Control", "no-store");
-  try {
-    const uid = await getAuthUserId(req, reply);
-    const alerts = await getPendingUserAlerts(uid);
-    return { success: true, alerts };
-  } catch (err) {
-    reply.code(authErrorStatus(err, reply));
-    return { success: false, alerts: [] };
-  }
-});
-
-// Authenticated User: Dismiss/acknowledge alert
-fastify.post("/api/users/me/alerts/:id/dismiss", async (req, reply) => {
-  reply.header("Cache-Control", "no-store");
-  try {
-    const uid = await getAuthUserId(req, reply);
-    const alertId = parseInt(req.params.id, 10);
-    if (isNaN(alertId)) {
-      reply.code(400);
-      return { success: false, error: "Invalid alert ID" };
-    }
-    await dismissUserAlert(uid, alertId);
-    return { success: true };
-  } catch (err) {
-    reply.code(authErrorStatus(err, reply));
-    return { success: false, error: err.message };
-  }
-});
-
-// Public Ads Configuration & ads.txt Verification Endpoint (short 30s server cache)
-let adsConfigCache: { expiresAt: number; value: any } | null = null;
-async function getCachedAdsConfig() {
-  const now = Date.now();
-  if (adsConfigCache && adsConfigCache.expiresAt > now) return adsConfigCache.value;
-  const cfg = await getAdsConfig();
-  adsConfigCache = { expiresAt: now + 30000, value: cfg };
-  return cfg;
-}
-
-fastify.get("/api/ads/config", async (_req, reply) => {
-  reply.header("Cache-Control", "public, max-age=30");
-  try {
-    const cfg = await getCachedAdsConfig();
-    if (!cfg.enabled) {
-      return { success: true, enabled: false };
-    }
-    return {
-      success: true,
-      enabled: true,
-      provider: cfg.provider,
-      adsenseClient: cfg.adsenseClient,
-      adsenseHomeSlot: cfg.adsenseHomeSlot,
-      adsenseAppsSlot: cfg.adsenseAppsSlot,
-      adsenseAutoAds: cfg.adsenseAutoAds,
-      bannerScriptUrl: cfg.bannerScriptUrl,
-      bannerKey: cfg.bannerKey,
-      bannerWidth: cfg.bannerWidth,
-      bannerHeight: cfg.bannerHeight,
-      nativeScriptUrl: cfg.nativeScriptUrl,
-      nativeContainerId: cfg.nativeContainerId,
-      sponsorTitle: cfg.sponsorTitle,
-      sponsorBody: cfg.sponsorBody,
-      sponsorUrl: cfg.sponsorUrl,
-      sponsorCta: cfg.sponsorCta,
-      showOnHome: cfg.showOnHome,
-      showOnApps: cfg.showOnApps,
-      hideForStaff: cfg.hideForStaff,
-    };
-  } catch (err) {
-    reply.code(200);
-    return { success: true, enabled: false };
-  }
-});
-
-fastify.get("/ads.txt", async (_req, reply) => {
-  reply.header("Cache-Control", "public, max-age=300");
-  try {
-    const cfg = await getCachedAdsConfig();
-    let txt = (cfg.adsTxt || "").trim();
-    if (!txt && cfg.adsenseClient) {
-      const pubId = cfg.adsenseClient.replace(/^ca-/, "");
-      txt = `google.com, ${pubId}, DIRECT, f08c47fec0942fa0`;
-    }
-    if (!txt) {
-      reply.code(404);
-      return reply.type("text/plain; charset=utf-8").send("# No ads.txt entries configured yet.\n");
-    }
-    return reply.type("text/plain; charset=utf-8").send(txt + "\n");
-  } catch {
-    reply.code(404);
-    return reply.type("text/plain; charset=utf-8").send("# ads.txt unavailable\n");
-  }
-});
-
-// Owner Only: Read & Update Ad Monetization Configuration
-fastify.get("/api/owner/ads-config", async (req, reply) => {
-  reply.header("Cache-Control", "no-store");
-  try {
-    const uid = await getAuthUserId(req, reply);
-    const user = await getUserById(uid);
-    if (!isUserAdmin(user)) {
-      reply.code(403);
-      return { success: false, error: "Owner access required." };
-    }
-    const config = await getAdsConfig();
-    adsConfigCache = { expiresAt: Date.now() + 30000, value: config };
-    return { success: true, config };
-  } catch (err) {
-    reply.code(authErrorStatus(err, reply));
-    return { success: false, error: err.message };
-  }
-});
-
-fastify.post("/api/owner/ads-config", async (req, reply) => {
-  reply.header("Cache-Control", "no-store");
-  try {
-    const uid = await getAuthUserId(req, reply);
-    const user = await getUserById(uid);
-    if (!isUserAdmin(user)) {
-      reply.code(403);
-      return { success: false, error: "Owner access required." };
-    }
-    const body = req.body && typeof req.body === "object" ? req.body : {};
-    const config = await saveAdsConfig(body);
-    adsConfigCache = { expiresAt: Date.now() + 30000, value: config };
-    return { success: true, config };
-  } catch (err) {
-    reply.code(authErrorStatus(err, reply));
-    return { success: false, error: err.message };
-  }
-});
 
 // ===================== G@me Library (gn-math.github.io-main@1.0.5) =====================
 const GNMATH_PKG_BASE = "https://cdn.jsdelivr.net/npm/gn-math.github.io-main@1.0.5";
@@ -3414,9 +3523,9 @@ fastify.get("/api/gnm/play/:file", handleServeGnmHtml);
 fastify.get("/api/gnm/html/:file", handleServeGnmHtml);
 
 const gnmAssetCache = new Map<string, { buf: Buffer; mime: string; expiresAt: number }>();
-const MAX_GNM_ASSET_CACHE = 150;
+const MAX_GNM_ASSET_CACHE = 250;
 const MAX_GNM_CACHED_BYTES = 512 * 1024;
-const GNM_ASSET_TTL_MS = 15 * 60 * 1000;
+const GNM_ASSET_TTL_MS = 30 * 60 * 1000;
 
 fastify.get("/api/gnm/gh/:owner/:repo/:ref/*", async (req: any, reply: any) => {
 	const owner = String(req.params?.owner || "").trim();
@@ -3445,7 +3554,7 @@ fastify.get("/api/gnm/gh/:owner/:repo/:ref/*", async (req: any, reply: any) => {
 	const now = Date.now();
 	const cachedAsset = gnmAssetCache.get(cacheKey);
 	if (cachedAsset && cachedAsset.expiresAt > now) {
-		reply.header("Cache-Control", "public, max-age=86400");
+		reply.header("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
 		reply.header("Cross-Origin-Resource-Policy", "cross-origin");
 		reply.header("Access-Control-Allow-Origin", "*");
 		return reply.type(cachedAsset.mime).send(cachedAsset.buf);
@@ -3475,7 +3584,7 @@ fastify.get("/api/gnm/gh/:owner/:repo/:ref/*", async (req: any, reply: any) => {
 				}
 				gnmAssetCache.set(cacheKey, { buf, mime, expiresAt: now + GNM_ASSET_TTL_MS });
 			}
-			reply.header("Cache-Control", "public, max-age=86400");
+			reply.header("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800");
 			reply.header("Cross-Origin-Resource-Policy", "cross-origin");
 			reply.header("Access-Control-Allow-Origin", "*");
 			return reply.type(mime).send(buf);
@@ -3486,6 +3595,749 @@ fastify.get("/api/gnm/gh/:owner/:repo/:ref/*", async (req: any, reply: any) => {
 
 	reply.code(404);
 	return reply.type("text/plain; charset=utf-8").send("G@me asset not found.");
+});
+
+/* ===================== TSW Party Lobby System (Account-Only, Real-Time via /api/ws) ===================== */
+const PARTY_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const PARTY_MAX_MESSAGES = 60;
+const PARTY_MAX_STORED_IMAGES = 18;
+const PARTY_MAX_IMAGE_DATA_LEN = 2_600_000;
+const PARTY_MAX_SCREEN_FRAME_LEN = 500_000;
+const PARTY_SCREEN_STALE_MS = 20_000;
+const PARTY_SCREEN_TAKEOVER_MS = 12_000;
+const PARTY_SCREEN_MIN_INTERVAL_MS = 700;
+const PARTY_IDLE_TTL_MS = 4 * 60 * 60 * 1000;
+
+const PARTY_BLOCKED_SUBSTRINGS = [
+	"nigger", "nigga", "nigg", "chink", "spic", "kike", "wetback", "beaner", "gook", "coon",
+	"faggot", "fagot", "dyke", "tranny", "retard", "retarded", "raghead", "towelhead", "sandnigger",
+	"porchmonkey", "zipperhead", "paki", "redskin", "cracker", "honky", "kyke", "heeb",
+	"nazi", "hitler", "swastika", "kkk", "whitepower", "heilhitler",
+	"cunt", "whore", "slut", "rapist", "rape", "pedophile", "pedo", "molest", "incest",
+	"kys", "killurself", "killyourself", "suicide",
+	"fuck", "motherfucker", "shit", "bitch", "asshole", "bastard", "dickhead", "cocksucker",
+	"pussy", "blowjob", "handjob", "jizz", "cumshot", "porn", "hentai", "nsfw", "dildo"
+];
+const PARTY_BLOCKED_EXACT = new Set([
+	"fag", "cum", "ass", "tit", "tits", "dick", "cock", "sex", "xxx", "nig", "spik", "jap", "wop", "dago", "cunt"
+]);
+
+function normalizeForPartyFilter(raw: string): string {
+	return String(raw || "")
+		.toLowerCase()
+		.normalize("NFKD")
+		.replace(/[\u0300-\u036f]/g, "")
+		.replace(/[@4]/g, "a")
+		.replace(/[3]/g, "e")
+		.replace(/[1!|]/g, "i")
+		.replace(/[0]/g, "o")
+		.replace(/[5$]/g, "s")
+		.replace(/[7+]/g, "t")
+		.replace(/[8]/g, "b")
+		.replace(/[9]/g, "g");
+}
+
+function containsBlockedPartyTerm(raw: string): boolean {
+	const norm = normalizeForPartyFilter(raw);
+	if (!norm.trim()) return false;
+
+	const tokens = norm.split(/[^a-z]+/).filter(Boolean);
+	for (const tok of tokens) {
+		const collapsed = tok.replace(/(.)\1{2,}/g, "$1");
+		const deduped = tok.replace(/(.)\1+/g, "$1");
+		if (PARTY_BLOCKED_EXACT.has(tok) || PARTY_BLOCKED_EXACT.has(collapsed) || PARTY_BLOCKED_EXACT.has(deduped)) {
+			return true;
+		}
+		for (const bad of PARTY_BLOCKED_SUBSTRINGS) {
+			if (tok.includes(bad) || collapsed.includes(bad)) return true;
+		}
+	}
+
+	const compact = norm.replace(/[^a-z]/g, "");
+	const compactCollapsed = compact.replace(/(.)\1{2,}/g, "$1");
+	for (const bad of PARTY_BLOCKED_SUBSTRINGS) {
+		if (bad.length >= 4 && (compact.includes(bad) || compactCollapsed.includes(bad))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+interface PartyMember {
+	userId: number;
+	username: string;
+	displayName: string;
+	avatarUrl: string;
+	letterColor: string;
+	role: string;
+	ready: boolean;
+	joinedAt: string;
+}
+
+interface PartyMessage {
+	id: string;
+	type: "chat" | "system";
+	userId: number | null;
+	username: string;
+	displayName: string;
+	avatarUrl: string;
+	letterColor: string;
+	content: string;
+	imageData?: string;
+	createdAt: string;
+}
+
+interface PartyScreenShare {
+	sharerUserId: number;
+	sharerName: string;
+	frameData: string;
+	updatedAt: number;
+}
+
+interface PartyLobby {
+	code: string;
+	name: string;
+	category: string;
+	visibility: "public" | "private";
+	hostUserId: number;
+	phase: "waiting" | "started";
+	maxMembers: number;
+	locked: boolean;
+	members: Map<number, PartyMember>;
+	messages: PartyMessage[];
+	screenShare: PartyScreenShare | null;
+	createdAt: string;
+	updatedAt: number;
+}
+
+const partyLobbies = new Map<string, PartyLobby>();
+const userPartyCode = new Map<number, string>();
+const partyMsgRateMap = new Map<number, number[]>();
+const partyScreenRateMap = new Map<number, number>();
+
+function normalizePartyCode(raw: unknown): string {
+	const cleaned = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+	if (!/^[A-Z2-9]{6}$/.test(cleaned)) return "";
+	return cleaned;
+}
+
+function generateUniquePartyCode(): string {
+	for (let attempt = 0; attempt < 32; attempt++) {
+		const bytes = crypto.randomBytes(6);
+		let code = "";
+		for (let i = 0; i < 6; i++) {
+			code += PARTY_CODE_ALPHABET[bytes[i] % PARTY_CODE_ALPHABET.length];
+		}
+		if (!partyLobbies.has(code)) return code;
+	}
+	return crypto.randomBytes(3).toString("hex").toUpperCase();
+}
+
+function sanitizePartyText(raw: unknown, maxLen: number): string {
+	return String(raw || "")
+		.replace(/[\u0000-\u001F\u007F]/g, " ")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, maxLen);
+}
+
+async function resolvePartyMemberInfo(userId: number): Promise<PartyMember> {
+	const user = await getUserById(userId);
+	if (!user) throw new Error("Account not found.");
+	let profilesList: any[] = [];
+	try {
+		profilesList = await getUserProfiles(userId);
+	} catch {}
+	const primaryProfile = profilesList && profilesList[0] ? profilesList[0] : null;
+	const username = String(user.username || "Member").slice(0, 32);
+	const displayName = String((primaryProfile && primaryProfile.name) || username).slice(0, 36);
+	const rawPic = primaryProfile && typeof primaryProfile.profilePic === "string" ? primaryProfile.profilePic : "";
+	const safeAvatar = /^(https?:\/\/|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i.test(rawPic) && rawPic.length < 400000 ? rawPic : "";
+	const rawColor = primaryProfile && typeof primaryProfile.letterColor === "string" ? primaryProfile.letterColor : "";
+	const letterColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : "#227a52";
+	return {
+		userId: Number(user.id),
+		username,
+		displayName,
+		avatarUrl: safeAvatar,
+		letterColor,
+		role: String(user.role || "TSW User"),
+		ready: false,
+		joinedAt: new Date().toISOString(),
+	};
+}
+
+function appendPartySystemMessage(lobby: PartyLobby, content: string): PartyMessage {
+	const msg: PartyMessage = {
+		id: `sys_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+		type: "system",
+		userId: null,
+		username: "System",
+		displayName: "System",
+		avatarUrl: "",
+		letterColor: "#4ade80",
+		content: content.slice(0, 200),
+		createdAt: new Date().toISOString(),
+	};
+	lobby.messages.push(msg);
+	if (lobby.messages.length > PARTY_MAX_MESSAGES) {
+		lobby.messages = lobby.messages.slice(-PARTY_MAX_MESSAGES);
+	}
+	lobby.updatedAt = Date.now();
+	return msg;
+}
+
+function serializePartyLobby(lobby: PartyLobby) {
+	if (lobby.screenShare && Date.now() - lobby.screenShare.updatedAt > PARTY_SCREEN_STALE_MS) {
+		lobby.screenShare = null;
+	}
+	const membersArr = Array.from(lobby.members.values())
+		.sort((a, b) => {
+			if (a.userId === lobby.hostUserId) return -1;
+			if (b.userId === lobby.hostUserId) return 1;
+			return a.joinedAt.localeCompare(b.joinedAt);
+		})
+		.map((m) => ({
+			...m,
+			isHost: m.userId === lobby.hostUserId,
+			online: Boolean(wsUserSockets.has(m.userId) && wsUserSockets.get(m.userId)!.size > 0),
+		}));
+
+	return {
+		code: lobby.code,
+		name: lobby.name,
+		category: lobby.category,
+		visibility: lobby.visibility,
+		hostUserId: lobby.hostUserId,
+		phase: lobby.phase,
+		maxMembers: lobby.maxMembers,
+		locked: lobby.locked,
+		members: membersArr,
+		messages: lobby.messages,
+		screenShare: lobby.screenShare,
+		createdAt: lobby.createdAt,
+		updatedAt: lobby.updatedAt,
+	};
+}
+
+function getPublicPartyDirectory() {
+	const out: Array<Record<string, any>> = [];
+	for (const lobby of partyLobbies.values()) {
+		if (lobby.visibility !== "public" || lobby.locked || lobby.members.size === 0) continue;
+		const host = lobby.members.get(lobby.hostUserId);
+		out.push({
+			partyId: lobby.code,
+			name: lobby.name,
+			category: lobby.category,
+			hostName: host ? host.displayName : "Host",
+			memberCount: lobby.members.size,
+			maxMembers: lobby.maxMembers,
+			phase: lobby.phase,
+			createdAt: lobby.createdAt,
+		});
+	}
+	out.sort((a, b) => (b.memberCount - a.memberCount) || String(b.createdAt).localeCompare(String(a.createdAt)));
+	return out;
+}
+
+function broadcastPublicPartyDirectoryChanged() {
+	const payload = { type: "party:public_updated" };
+	for (const client of wsClients) {
+		if (client.userId) wsSend(client.ws, payload);
+	}
+}
+
+function broadcastPartyState(lobby: PartyLobby) {
+	const ids = Array.from(lobby.members.keys());
+	if (!ids.length) return;
+	wsSendToUsers(ids, {
+		type: "party:state",
+		party: serializePartyLobby(lobby),
+	});
+}
+
+function broadcastPartyPresenceForUser(userId: number) {
+	const code = userPartyCode.get(Number(userId));
+	if (!code) return;
+	const lobby = partyLobbies.get(code);
+	if (!lobby || !lobby.members.has(Number(userId))) return;
+	broadcastPartyState(lobby);
+}
+
+function removeUserFromCurrentParty(userId: number, reasonText?: string) {
+	const uid = Number(userId);
+	const code = userPartyCode.get(uid);
+	if (!code) return null;
+	userPartyCode.delete(uid);
+	const lobby = partyLobbies.get(code);
+	if (!lobby) return null;
+
+	const leaving = lobby.members.get(uid);
+	lobby.members.delete(uid);
+
+	if (lobby.members.size === 0) {
+		partyLobbies.delete(code);
+		if (lobby.visibility === "public") broadcastPublicPartyDirectoryChanged();
+		return { closed: true, code };
+	}
+
+	if (lobby.screenShare && lobby.screenShare.sharerUserId === uid) {
+		lobby.screenShare = null;
+		wsSendToUsers(Array.from(lobby.members.keys()), {
+			type: "party:screen",
+			code: lobby.code,
+			screenShare: null,
+		});
+	}
+
+	if (leaving) {
+		appendPartySystemMessage(lobby, reasonText || `${leaving.displayName} left the party.`);
+	}
+	if (lobby.hostUserId === uid) {
+		const nextHost = Array.from(lobby.members.values()).sort((a, b) => a.joinedAt.localeCompare(b.joinedAt))[0];
+		if (nextHost) {
+			lobby.hostUserId = nextHost.userId;
+			appendPartySystemMessage(lobby, `${nextHost.displayName} is now the host.`);
+		}
+	}
+	lobby.updatedAt = Date.now();
+	broadcastPartyState(lobby);
+	if (lobby.visibility === "public") broadcastPublicPartyDirectoryChanged();
+	return { closed: false, code, lobby };
+}
+
+function getUserActiveLobby(userId: number): PartyLobby | null {
+	const code = userPartyCode.get(Number(userId));
+	if (!code) return null;
+	const lobby = partyLobbies.get(code);
+	if (!lobby || !lobby.members.has(Number(userId))) {
+		userPartyCode.delete(Number(userId));
+		return null;
+	}
+	return lobby;
+}
+
+const partyScreenSweepTimer = setInterval(() => {
+	const now = Date.now();
+	for (const lobby of partyLobbies.values()) {
+		if (lobby.screenShare && now - lobby.screenShare.updatedAt > PARTY_SCREEN_STALE_MS) {
+			lobby.screenShare = null;
+			wsSendToUsers(Array.from(lobby.members.keys()), {
+				type: "party:screen",
+				code: lobby.code,
+				screenShare: null,
+			});
+		}
+	}
+}, 10_000);
+if (partyScreenSweepTimer.unref) partyScreenSweepTimer.unref();
+
+const partyCleanupTimer = setInterval(() => {
+	const now = Date.now();
+	for (const [code, lobby] of partyLobbies.entries()) {
+		if (lobby.members.size === 0 || now - lobby.updatedAt > PARTY_IDLE_TTL_MS) {
+			const ids = Array.from(lobby.members.keys());
+			for (const uid of ids) {
+				if (userPartyCode.get(uid) === code) userPartyCode.delete(uid);
+			}
+			partyLobbies.delete(code);
+			if (ids.length) {
+				wsSendToUsers(ids, { type: "party:closed", code, reason: "Lobby expired due to inactivity." });
+			}
+		}
+	}
+}, 5 * 60 * 1000);
+if (partyCleanupTimer.unref) partyCleanupTimer.unref();
+
+async function requirePartyAccountSession(req, reply) {
+	try {
+		return await getAuthSession(req, reply);
+	} catch (err) {
+		if (reply.statusCode === 401 || !reply.statusCode || reply.statusCode === 200) {
+			reply.code(401);
+			throw new Error("Sign in to a TSW account to use Party lobbies.");
+		}
+		throw err;
+	}
+}
+
+fastify.get("/api/party/public", async (req, reply) => {
+	try {
+		await requirePartyAccountSession(req, reply);
+		return { success: true, parties: getPublicPartyDirectory() };
+	} catch (err: any) {
+		return reply.code(reply.statusCode >= 400 ? reply.statusCode : 401).send({
+			success: false,
+			error: err?.message || "Sign in to a TSW account to browse public parties.",
+		});
+	}
+});
+
+fastify.get("/api/party/me", async (req, reply) => {
+	try {
+		const session = await requirePartyAccountSession(req, reply);
+		const lobby = getUserActiveLobby(session.userId);
+		return { success: true, party: lobby ? serializePartyLobby(lobby) : null };
+	} catch (err: any) {
+		return reply.code(reply.statusCode >= 400 ? reply.statusCode : 401).send({
+			success: false,
+			error: err?.message || "Sign in to a TSW account to use Party lobbies.",
+		});
+	}
+});
+
+fastify.post("/api/party/create", async (req, reply) => {
+	try {
+		const session = await requirePartyAccountSession(req, reply);
+		const body = (req.body || {}) as Record<string, any>;
+		const member = await resolvePartyMemberInfo(session.userId);
+
+		const rawName = sanitizePartyText(body.name, 40);
+		if (rawName && containsBlockedPartyTerm(rawName)) {
+			return reply.code(400).send({ success: false, error: "That party name isn't allowed. Pick another one." });
+		}
+		const rawCategory = sanitizePartyText(body.category, 28) || "Hangout";
+		if (containsBlockedPartyTerm(rawCategory)) {
+			return reply.code(400).send({ success: false, error: "That category name isn't allowed. Pick another one." });
+		}
+
+		const visibility: "public" | "private" = String(body.visibility || "public").toLowerCase() === "private" ? "private" : "public";
+		const name = rawName || `${member.displayName}'s Party`;
+		const maxMembers = 12;
+
+		removeUserFromCurrentParty(session.userId);
+
+		const code = generateUniquePartyCode();
+		const lobby: PartyLobby = {
+			code,
+			name,
+			category: rawCategory,
+			visibility,
+			hostUserId: member.userId,
+			phase: "waiting",
+			maxMembers,
+			locked: false,
+			members: new Map([[member.userId, member]]),
+			messages: [],
+			screenShare: null,
+			createdAt: new Date().toISOString(),
+			updatedAt: Date.now(),
+		};
+		appendPartySystemMessage(
+			lobby,
+			visibility === "public"
+				? `${member.displayName} opened a public party (${rawCategory}).`
+				: `${member.displayName} created a private party. Share code ${code.slice(0, 3)}-${code.slice(3)} to invite friends.`
+		);
+		partyLobbies.set(code, lobby);
+		userPartyCode.set(member.userId, code);
+
+		broadcastPartyState(lobby);
+		if (visibility === "public") broadcastPublicPartyDirectoryChanged();
+		return { success: true, party: serializePartyLobby(lobby) };
+	} catch (err: any) {
+		return reply.code(reply.statusCode >= 400 ? reply.statusCode : 400).send({
+			success: false,
+			error: err?.message || "Could not create party.",
+		});
+	}
+});
+
+fastify.post("/api/party/join", async (req, reply) => {
+	try {
+		const session = await requirePartyAccountSession(req, reply);
+		const body = (req.body || {}) as Record<string, any>;
+		const viaPublicId = normalizePartyCode(body.partyId);
+		const viaCode = normalizePartyCode(body.code);
+		const lookupCode = viaPublicId || viaCode;
+		if (!lookupCode) {
+			return reply.code(400).send({ success: false, error: "Enter a valid 6-character party code." });
+		}
+		const lobby = partyLobbies.get(lookupCode);
+		if (!lobby) {
+			return reply.code(404).send({ success: false, error: "No active party found." });
+		}
+		if (viaPublicId && !viaCode && lobby.visibility !== "public") {
+			return reply.code(403).send({ success: false, error: "This party is private. Join using its code." });
+		}
+		if (lobby.members.has(session.userId)) {
+			return { success: true, party: serializePartyLobby(lobby) };
+		}
+		if (lobby.locked) {
+			return reply.code(403).send({ success: false, error: "This party is locked by the host." });
+		}
+		if (lobby.members.size >= lobby.maxMembers) {
+			return reply.code(409).send({ success: false, error: "This party is full." });
+		}
+
+		const member = await resolvePartyMemberInfo(session.userId);
+		removeUserFromCurrentParty(session.userId);
+
+		lobby.members.set(member.userId, member);
+		userPartyCode.set(member.userId, lookupCode);
+		appendPartySystemMessage(lobby, `${member.displayName} joined the party.`);
+		broadcastPartyState(lobby);
+		if (lobby.visibility === "public") broadcastPublicPartyDirectoryChanged();
+		return { success: true, party: serializePartyLobby(lobby) };
+	} catch (err: any) {
+		return reply.code(reply.statusCode >= 400 ? reply.statusCode : 400).send({
+			success: false,
+			error: err?.message || "Could not join party.",
+		});
+	}
+});
+
+fastify.post("/api/party/leave", async (req, reply) => {
+	try {
+		const session = await requirePartyAccountSession(req, reply);
+		removeUserFromCurrentParty(session.userId);
+		return { success: true };
+	} catch (err: any) {
+		return reply.code(reply.statusCode >= 400 ? reply.statusCode : 401).send({
+			success: false,
+			error: err?.message || "Could not leave party.",
+		});
+	}
+});
+
+fastify.post("/api/party/start", async (req, reply) => {
+	try {
+		const session = await requirePartyAccountSession(req, reply);
+		const lobby = getUserActiveLobby(session.userId);
+		if (!lobby) return reply.code(404).send({ success: false, error: "You are not currently in a party." });
+		if (lobby.hostUserId !== session.userId) {
+			return reply.code(403).send({ success: false, error: "Only the host can start the party chat." });
+		}
+		const body = (req.body || {}) as Record<string, any>;
+		const nextPhase: "waiting" | "started" = body.phase === "waiting" ? "waiting" : "started";
+		if (lobby.phase !== nextPhase) {
+			lobby.phase = nextPhase;
+			if (nextPhase === "waiting" && lobby.screenShare) {
+				lobby.screenShare = null;
+			}
+			appendPartySystemMessage(
+				lobby,
+				nextPhase === "started"
+					? "Party started — chat is open."
+					: "Host returned to the waiting room."
+			);
+			lobby.updatedAt = Date.now();
+			broadcastPartyState(lobby);
+			if (lobby.visibility === "public") broadcastPublicPartyDirectoryChanged();
+		}
+		return { success: true, party: serializePartyLobby(lobby) };
+	} catch (err: any) {
+		return reply.code(reply.statusCode >= 400 ? reply.statusCode : 400).send({
+			success: false,
+			error: err?.message || "Could not start party.",
+		});
+	}
+});
+
+fastify.post("/api/party/message", async (req, reply) => {
+	try {
+		const session = await requirePartyAccountSession(req, reply);
+		const lobby = getUserActiveLobby(session.userId);
+		if (!lobby) return reply.code(404).send({ success: false, error: "Join a party before sending messages." });
+		const member = lobby.members.get(session.userId);
+		if (!member) return reply.code(403).send({ success: false, error: "Not a member of this party." });
+		if (lobby.phase !== "started") {
+			return reply.code(409).send({ success: false, error: "Waiting for the host to start the chat." });
+		}
+
+		const body = (req.body || {}) as Record<string, any>;
+		const content = sanitizePartyText(body.content, 400);
+		let imageData = "";
+		if (typeof body.imageData === "string" && body.imageData.trim()) {
+			const rawImg = body.imageData.trim();
+			if (rawImg.length > PARTY_MAX_IMAGE_DATA_LEN) {
+				return reply.code(400).send({ success: false, error: "Image is too large. Please pick a smaller photo." });
+			}
+			if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(rawImg)) {
+				return reply.code(400).send({ success: false, error: "Unsupported image format. Use PNG, JPG, WebP, or GIF." });
+			}
+			imageData = rawImg;
+		}
+		if (!content && !imageData) {
+			return reply.code(400).send({ success: false, error: "Enter a message or attach an image." });
+		}
+
+		const now = Date.now();
+		const recent = (partyMsgRateMap.get(session.userId) || []).filter((ts) => now - ts < 10000);
+		if (recent.length >= 8) {
+			return reply.code(429).send({ success: false, error: "Slow down a bit before sending more messages." });
+		}
+		recent.push(now);
+		partyMsgRateMap.set(session.userId, recent);
+
+		const msg: PartyMessage = {
+			id: `pm_${now}_${crypto.randomBytes(3).toString("hex")}`,
+			type: "chat",
+			userId: member.userId,
+			username: member.username,
+			displayName: member.displayName,
+			avatarUrl: member.avatarUrl,
+			letterColor: member.letterColor,
+			content,
+			...(imageData ? { imageData } : {}),
+			createdAt: new Date(now).toISOString(),
+		};
+		lobby.messages.push(msg);
+		if (lobby.messages.length > PARTY_MAX_MESSAGES) {
+			lobby.messages = lobby.messages.slice(-PARTY_MAX_MESSAGES);
+		}
+		// Keep retained in-memory image messages bounded
+		let imgCount = 0;
+		for (let i = lobby.messages.length - 1; i >= 0; i--) {
+			if (lobby.messages[i].imageData) {
+				imgCount++;
+				if (imgCount > PARTY_MAX_STORED_IMAGES) {
+					delete lobby.messages[i].imageData;
+				}
+			}
+		}
+		lobby.updatedAt = now;
+
+		wsSendToUsers(Array.from(lobby.members.keys()), {
+			type: "party:message",
+			code: lobby.code,
+			message: msg,
+		});
+		return { success: true, message: msg };
+	} catch (err: any) {
+		return reply.code(reply.statusCode >= 400 ? reply.statusCode : 400).send({
+			success: false,
+			error: err?.message || "Could not send message.",
+		});
+	}
+});
+
+fastify.post("/api/party/kick", async (req, reply) => {
+	try {
+		const session = await requirePartyAccountSession(req, reply);
+		const lobby = getUserActiveLobby(session.userId);
+		if (!lobby) return reply.code(404).send({ success: false, error: "You are not currently in a party." });
+		if (lobby.hostUserId !== session.userId) {
+			return reply.code(403).send({ success: false, error: "Only the host can remove members." });
+		}
+		const targetUserId = Number((req.body as any)?.targetUserId);
+		if (!Number.isInteger(targetUserId) || targetUserId <= 0 || targetUserId === session.userId) {
+			return reply.code(400).send({ success: false, error: "Invalid member selected." });
+		}
+		const target = lobby.members.get(targetUserId);
+		if (!target) return reply.code(404).send({ success: false, error: "Member is not in this party." });
+
+		lobby.members.delete(targetUserId);
+		if (userPartyCode.get(targetUserId) === lobby.code) userPartyCode.delete(targetUserId);
+		if (lobby.screenShare && lobby.screenShare.sharerUserId === targetUserId) {
+			lobby.screenShare = null;
+			wsSendToUsers(Array.from(lobby.members.keys()), {
+				type: "party:screen",
+				code: lobby.code,
+				screenShare: null,
+			});
+		}
+		appendPartySystemMessage(lobby, `${target.displayName} was removed by the host.`);
+		lobby.updatedAt = Date.now();
+
+		wsSendToUser(targetUserId, {
+			type: "party:kicked",
+			code: lobby.code,
+			reason: "You were removed from the party by the host.",
+		});
+		broadcastPartyState(lobby);
+		if (lobby.visibility === "public") broadcastPublicPartyDirectoryChanged();
+		return { success: true, party: serializePartyLobby(lobby) };
+	} catch (err: any) {
+		return reply.code(reply.statusCode >= 400 ? reply.statusCode : 400).send({
+			success: false,
+			error: err?.message || "Could not remove member.",
+		});
+	}
+});
+
+fastify.post("/api/party/screen", async (req, reply) => {
+	try {
+		const session = await requirePartyAccountSession(req, reply);
+		const lobby = getUserActiveLobby(session.userId);
+		if (!lobby) return reply.code(404).send({ success: false, error: "Join a party first." });
+		const member = lobby.members.get(session.userId);
+		if (!member) return reply.code(403).send({ success: false, error: "Not a member of this party." });
+		if (lobby.phase !== "started") {
+			return reply.code(409).send({ success: false, error: "Start the party chat before sharing your screen." });
+		}
+
+		const body = (req.body || {}) as Record<string, any>;
+		const action = String(body.action || "frame").toLowerCase();
+		const now = Date.now();
+
+		if (action === "stop") {
+			if (!lobby.screenShare) {
+				return { success: true, screenShare: null };
+			}
+			const isSharer = lobby.screenShare.sharerUserId === session.userId;
+			const isHost = lobby.hostUserId === session.userId;
+			if (!isSharer && !isHost) {
+				return reply.code(403).send({ success: false, error: "Only the sharer or party host can stop screen sharing." });
+			}
+			lobby.screenShare = null;
+			lobby.updatedAt = now;
+			wsSendToUsers(Array.from(lobby.members.keys()), {
+				type: "party:screen",
+				code: lobby.code,
+				screenShare: null,
+			});
+			return { success: true, screenShare: null };
+		}
+
+		if (lobby.screenShare && now - lobby.screenShare.updatedAt > PARTY_SCREEN_TAKEOVER_MS) {
+			lobby.screenShare = null;
+		}
+		if (lobby.screenShare && lobby.screenShare.sharerUserId !== session.userId) {
+			return reply.code(409).send({
+				success: false,
+				error: `${lobby.screenShare.sharerName} is already sharing their screen.`,
+			});
+		}
+
+		const lastFrameAt = partyScreenRateMap.get(session.userId) || 0;
+		if (now - lastFrameAt < PARTY_SCREEN_MIN_INTERVAL_MS) {
+			return { success: true, throttled: true };
+		}
+
+		const rawFrame = typeof body.frameData === "string" ? body.frameData.trim() : "";
+		if (!rawFrame || rawFrame.length > PARTY_MAX_SCREEN_FRAME_LEN) {
+			return reply.code(400).send({ success: false, error: "Screen frame is missing or too large." });
+		}
+		if (!/^data:image\/(jpeg|jpg|webp|png);base64,[A-Za-z0-9+/=]+$/i.test(rawFrame)) {
+			return reply.code(400).send({ success: false, error: "Unsupported screen frame format." });
+		}
+
+		partyScreenRateMap.set(session.userId, now);
+		const shareState: PartyScreenShare = {
+			sharerUserId: member.userId,
+			sharerName: member.displayName,
+			frameData: rawFrame,
+			updatedAt: now,
+		};
+		lobby.screenShare = shareState;
+		lobby.updatedAt = now;
+
+		const viewerIds = Array.from(lobby.members.keys()).filter((id) => id !== session.userId);
+		if (viewerIds.length) {
+			wsSendToUsers(viewerIds, {
+				type: "party:screen",
+				code: lobby.code,
+				screenShare: shareState,
+			});
+		}
+		return { success: true, updatedAt: now };
+	} catch (err: any) {
+		return reply.code(reply.statusCode >= 400 ? reply.statusCode : 400).send({
+			success: false,
+			error: err?.message || "Could not update screen share.",
+		});
+	}
 });
 
 fastify.setNotFoundHandler((req, reply) => {
@@ -3525,9 +4377,12 @@ fastify.server.on("listening", () => {
 	ensureUserSessionsTable().catch((err) => {
 		console.warn("Could not pre-create user_sessions table:", err?.message || err);
 	});
-	ensureSiteSettingsTable().catch((err) => {
-		console.warn("Could not pre-create site_settings table:", err?.message || err);
-	});
+	ensureSiteSettingsTable()
+		.then(() => ensureAuthSecret())
+		.then(() => getAllPublicMessages().catch(() => {}))
+		.catch((err) => {
+			console.warn("Could not initialize site_settings / auth secret:", err?.message || err);
+		});
 	ensureWorkspaceSyncTable().catch((err) => {
 		console.warn("Could not pre-create user_workspace_sync table:", err?.message || err);
 	});

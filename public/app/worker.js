@@ -1,4 +1,4 @@
-importScripts("/controller/controller.sw.js");
+importScripts("/files/ctrl/controller.sw.js");
 
 self.addEventListener("fetch", (event) => {
 	try {

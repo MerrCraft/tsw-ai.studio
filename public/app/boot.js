@@ -1,5 +1,5 @@
 "use strict";
-const responseSW = "/server-response-sw.js";
+const responseSW = "/app/worker.js";
 
 /**
  * List of hostnames that are allowed to run serviceworkers on http://
@@ -8,7 +8,7 @@ const swAllowedHostnames = ["localhost", "127.0.0.1"];
 
 /**
  * Global util
- * Used in 404.html and index.html
+ * Used in 404.html and root page
  */
 async function registerSW() {
 	if (!navigator.serviceWorker) {

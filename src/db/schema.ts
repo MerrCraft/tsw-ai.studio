@@ -48,13 +48,24 @@ export const messages = pgTable('messages', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
-// Define the 'public_messages' table for public channels (chat-1, chat-2, announcements)
+// Define the 'public_messages' table for public channels (chat-1, chat-2, media, announcements)
 export const publicMessages = pgTable('public_messages', {
   id: serial('id').primaryKey(),
-  channel: text('channel').notNull(), // 'chat-1' | 'chat-2' | 'announcements'
+  channel: text('channel').notNull(), // 'chat-1' | 'chat-2' | 'media' | 'announcements'
   userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }).notNull(),
   content: text('content').notNull(),
   createdAt: timestamp('created_at').defaultNow(),
+});
+
+// Define the 'chat_media' table for images uploaded strictly in #media
+export const chatMedia = pgTable('chat_media', {
+  id: text('id').primaryKey(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  channel: text('channel').default('media').notNull(),
+  mimeType: text('mime_type').notNull(),
+  dataBase64: text('data_base64').notNull(),
+  sizeBytes: integer('size_bytes').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 // Define the 'chat_presence' table
