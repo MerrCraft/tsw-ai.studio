@@ -8323,6 +8323,30 @@ html[data-theme="light"] #settings .setting-control input[type="password"],html[
           <div class="log-entry-head">
             <div class="log-entry-info">
               <div class="log-entry-title-row">
+                <span class="log-entry-ver">TSW v2 1.7.1</span>
+                <span class="log-entry-tag">Focus Cover &amp; Dashboard Update</span>
+              </div>
+              <div class="log-entry-date">December 2026</div>
+              <p class="log-entry-brief">Added a full-page learning dashboard that appears when you switch away from TSW and clears when you return. Expanded the cover with courses, assignments, weekly activity, and class notes.</p>
+            </div>
+            <button type="button" class="log-detail-btn" aria-expanded="false" aria-controls="log-d-171">
+              <span class="log-detail-label">Details</span>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+            </button>
+          </div>
+          <div class="log-entry-details" id="log-d-171" hidden>
+            <ul>
+              <li><b>Full-page cover</b>: TSW now switches to a complete math-learning dashboard when its tab or browser window loses focus, including when you move to another app or monitor.</li>
+              <li><b>More dashboard content</b>: Added course progress, upcoming assignments, weekly study activity, recent results, navigation, and an instructor note.</li>
+              <li><b>Automatic return</b>: The cover disappears when you come back, with your original TSW page still running underneath.</li>
+              <li><b>Layout cleanup</b>: Reworked spacing, colors, typography, and the sidebar to make the page feel more like a regular student portal.</li>
+            </ul>
+          </div>
+        </article>
+        <article class="log-entry">
+          <div class="log-entry-head">
+            <div class="log-entry-info">
+              <div class="log-entry-title-row">
                 <span class="log-entry-ver">TSW v2 1.7</span>
                 <span class="log-entry-tag">Backend Overhaul &amp; Winter Update</span>
               </div>
@@ -23251,12 +23275,12 @@ document.addEventListener('keydown', function (ev) {
   var logSeen = store.get('tsw_log_seen', '');
   var dot = $('log-whats-new-dot');
   if (dot) {
-    dot.style.display = (logSeen === '1.6.15') ? 'none' : 'block';
+    dot.style.display = (logSeen === '1.7.1') ? 'none' : 'block';
   }
   var logBtn = $('logbtn');
   if (logBtn) {
     logBtn.addEventListener('click', function () {
-      store.set('tsw_log_seen', '1.6.15');
+      store.set('tsw_log_seen', '1.7.1');
       if (dot) dot.style.display = 'none';
     });
   }
