@@ -6,9 +6,9 @@
   "scripts": {
     "dev": "tsx src/index.ts",
     "start": "tsx src/index.ts",
-    "build": "echo 'No build required'",
+    "build": "node scripts/prepare-cf-assets.mjs",
     "preview": "tsx src/index.ts",
-    "clean": "rm -rf dist",
+    "clean": "rm -rf dist dist-cf",
     "lint": "node -e 'console.log(\"Syntax valid\")'"
   },
   "dependencies": {
