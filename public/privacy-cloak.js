@@ -106,20 +106,62 @@
   ].join('');
   document.body.appendChild(cover);
 
-  function showCover() {
-    cover.classList.add('np-visible');
-    cover.setAttribute('aria-hidden', 'false');
+  function readEnabled() {
+    try {
+      var raw = localStorage.getItem('tsw.numberpathCover');
+      if (raw === null) return false;
+      return JSON.parse(raw) === true;
+    } catch (e) {
+      return false;
+    }
   }
-  function hideCover() {
-    if (document.visibilityState === 'hidden' || !document.hasFocus()) return;
+
+  var enabled = readEnabled();
+
+  function forceHideCover() {
     cover.classList.remove('np-visible');
     cover.setAttribute('aria-hidden', 'true');
   }
+
+  function showCover() {
+    if (!enabled) return;
+    cover.classList.add('np-visible');
+    cover.setAttribute('aria-hidden', 'false');
+  }
+
+  function hideCover() {
+    if (!enabled) {
+      forceHideCover();
+      return;
+    }
+    if (document.visibilityState === 'hidden' || !document.hasFocus()) return;
+    forceHideCover();
+  }
+
+  function setEnabled(next) {
+    enabled = !!next;
+    if (!enabled) {
+      forceHideCover();
+    } else if (document.visibilityState === 'hidden' || !document.hasFocus()) {
+      showCover();
+    }
+  }
+
+  window.TSWSetNumberPathCover = setEnabled;
+  window.TSWIsNumberPathCoverEnabled = function () { return enabled; };
+
+  cover.addEventListener('pointerdown', forceHideCover);
   window.addEventListener('blur', showCover, true);
   window.addEventListener('focus', hideCover, true);
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'hidden') showCover();
     else hideCover();
   });
-  if (document.visibilityState === 'hidden' || !document.hasFocus()) showCover();
+  window.addEventListener('storage', function (ev) {
+    if (ev && ev.key === 'tsw.numberpathCover') {
+      setEnabled(readEnabled());
+    }
+  });
+
+  if (enabled && (document.visibilityState === 'hidden' || !document.hasFocus())) showCover();
 })();

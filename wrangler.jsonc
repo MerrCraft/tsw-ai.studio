@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tsw-ai-studio",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "vars": {
+    "ORIGIN_URL": "https://ais-pre-irpbeztud5alnivyn63pfn-183866442448.us-east1.run.app"
+  }
+}

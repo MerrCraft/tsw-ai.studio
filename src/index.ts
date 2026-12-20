@@ -697,6 +697,11 @@ const BROTLI_FAST_OPTS = {
 		[zlibConstants.BROTLI_PARAM_QUALITY]: 4,
 	},
 };
+const BROTLI_STATIC_OPTS = {
+	params: {
+		[zlibConstants.BROTLI_PARAM_QUALITY]: 11,
+	},
+};
 
 const publicFileCache = new Map();
 function sendPublicCachedAsset(fileName, contentType, cacheControl, req, reply) {
@@ -706,8 +711,8 @@ function sendPublicCachedAsset(fileName, contentType, cacheControl, req, reply) 
 		let entry = publicFileCache.get(fullPath);
 		if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
 			const buf = readFileSync(fullPath);
-			const gz = buf.length > 1024 ? gzipSync(buf, { level: 6 }) : null;
-			const br = buf.length > 1024 ? brotliCompressSync(buf, BROTLI_FAST_OPTS) : null;
+			const gz = buf.length > 1024 ? gzipSync(buf, { level: 9 }) : null;
+			const br = buf.length > 1024 ? brotliCompressSync(buf, BROTLI_STATIC_OPTS) : null;
 			const etag = `W/"${st.size.toString(16)}-${Math.trunc(st.mtimeMs).toString(16)}"`;
 			entry = { mtimeMs: st.mtimeMs, size: st.size, buf, gz, br, etag };
 			publicFileCache.set(fullPath, entry);
@@ -742,6 +747,9 @@ fastify.addHook("onSend", async (req, reply, payload) => {
 	if (!reply.getHeader("x-content-type-options")) {
 		reply.header("X-Content-Type-Options", "nosniff");
 	}
+	if (!reply.getHeader("strict-transport-security")) {
+		reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+	}
 	if (req.method !== "GET" || reply.statusCode !== 200 || req.headers.range) return payload;
 	if (reply.getHeader("content-encoding")) return payload;
 	const acceptEncoding = String(req.headers["accept-encoding"] || "");
@@ -763,40 +771,43 @@ fastify.addHook("onSend", async (req, reply, payload) => {
 	return gzipSync(raw, { level: 6 });
 });
 
-fastify.get("/", async (req, reply) => sendPublicCachedAsset("index.html", "text/html; charset=utf-8", "no-cache", req, reply));
+fastify.get("/", async (req, reply) => sendPublicCachedAsset("index.html", "text/html; charset=utf-8", "public, max-age=120, s-maxage=1800, stale-while-revalidate=86400", req, reply));
 fastify.get("/index.html", async (req, reply) => {
 	const rawUrl = String(req.url || "");
 	const qIdx = rawUrl.indexOf("?");
 	const qs = qIdx >= 0 ? rawUrl.slice(qIdx) : "";
 	return reply.redirect("/" + qs, 301);
 });
-fastify.get("/app/runtime.js", async (req, reply) => sendPublicCachedAsset("app/runtime.js", "application/javascript; charset=utf-8", "no-cache", req, reply));
-fastify.get("/app/boot.js", async (req, reply) => sendPublicCachedAsset("app/boot.js", "application/javascript; charset=utf-8", "no-cache", req, reply));
+fastify.get("/app/runtime.js", async (req, reply) => sendPublicCachedAsset("app/runtime.js", "application/javascript; charset=utf-8", "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400", req, reply));
+fastify.get("/app/boot.js", async (req, reply) => sendPublicCachedAsset("app/boot.js", "application/javascript; charset=utf-8", "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400", req, reply));
 fastify.get("/app/worker.js", async (req, reply) => {
 	reply.header("Service-Worker-Allowed", "/");
-	return sendPublicCachedAsset("app/worker.js", "application/javascript; charset=utf-8", "no-cache", req, reply);
+	return sendPublicCachedAsset("app/worker.js", "application/javascript; charset=utf-8", "public, max-age=300, s-maxage=3600", req, reply);
 });
-fastify.get("/manifest.webmanifest", async (req, reply) => sendPublicCachedAsset("manifest.webmanifest", "application/manifest+json; charset=utf-8", "public, max-age=3600", req, reply));
-fastify.get("/assets/main.css", async (req, reply) => sendPublicCachedAsset("assets/main.css", "text/css; charset=utf-8", "public, max-age=3600", req, reply));
-fastify.get("/app/config.js", async (req, reply) => sendPublicCachedAsset("app/config.js", "application/javascript; charset=utf-8", "public, max-age=3600", req, reply));
-fastify.get("/app/query.js", async (req, reply) => sendPublicCachedAsset("app/query.js", "application/javascript; charset=utf-8", "public, max-age=3600", req, reply));
+fastify.get("/privacy-cloak.js", async (req, reply) => sendPublicCachedAsset("privacy-cloak.js", "application/javascript; charset=utf-8", "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400", req, reply));
+fastify.get("/manifest.webmanifest", async (req, reply) => sendPublicCachedAsset("manifest.webmanifest", "application/manifest+json; charset=utf-8", "public, max-age=604800, s-maxage=2592000", req, reply));
+fastify.get("/assets/main.css", async (req, reply) => sendPublicCachedAsset("assets/main.css", "text/css; charset=utf-8", "public, max-age=604800, s-maxage=2592000", req, reply));
+fastify.get("/app/config.js", async (req, reply) => sendPublicCachedAsset("app/config.js", "application/javascript; charset=utf-8", "public, max-age=604800, s-maxage=2592000", req, reply));
+fastify.get("/app/query.js", async (req, reply) => sendPublicCachedAsset("app/query.js", "application/javascript; charset=utf-8", "public, max-age=604800, s-maxage=2592000", req, reply));
 
 fastify.register(fastifyStatic, {
 	root: publicPath,
 	index: false,
 	decorateReply: true,
+	cacheControl: false,
 	etag: true,
 	setHeaders: (res, filePath) => {
 		if (/\/app\/worker\.js$/i.test(filePath)) {
 			res.setHeader("Service-Worker-Allowed", "/");
+			res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600");
+			return;
 		}
-		if (
-			filePath.endsWith(".html") ||
-			/\/app\/(?:runtime|boot|worker)\.js$/i.test(filePath)
-		) {
-			res.setHeader("Cache-Control", "no-cache");
+		if (filePath.endsWith(".html")) {
+			res.setHeader("Cache-Control", "public, max-age=120, s-maxage=1800, stale-while-revalidate=86400");
+		} else if (/\.(?:png|jpe?g|webp|ico|svg|woff2?|css|js)$/i.test(filePath)) {
+			res.setHeader("Cache-Control", "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400");
 		} else {
-			res.setHeader("Cache-Control", "public, max-age=3600");
+			res.setHeader("Cache-Control", "public, max-age=3600, s-maxage=86400");
 		}
 	},
 });
@@ -891,7 +902,7 @@ function sendProxyPackageAsset(rootPath, relativePath, req, reply, fallbackToNot
 			moduleBinCache.set(fullPath, buf);
 			moduleEtagCache.set(fullPath, etag);
 		}
-		reply.header("Cache-Control", "public, max-age=604800, immutable");
+		reply.header("Cache-Control", "public, max-age=604800, s-maxage=604800, immutable");
 		reply.header("ETag", etag);
 		reply.header("Vary", "Accept-Encoding");
 		if (req.headers["if-none-match"] === etag) {
@@ -934,7 +945,7 @@ fastify.get("/files/net/*", async (req, reply) => sendProxyPackageAsset(response
 fastify.get("/files/wasm/*", async (req, reply) => sendProxyPackageAsset(responseLibcurlJsPath, req.params["*"], req, reply));
 
 fastify.get("/api/info", async (req, reply) => {
-	reply.header("Cache-Control", "no-store");
+	reply.header("Cache-Control", "public, max-age=30, s-maxage=60");
 	return {
 		time: Date.now(),
 		uptime: Math.round(process.uptime()),
@@ -1630,7 +1641,7 @@ async function callOpenAICompatibleChat(endpoint, apiKey, modelName, systemInstr
 }
 
 fastify.get("/api/ai/models", async (_req, reply) => {
-  reply.header("Cache-Control", "public, max-age=60");
+  reply.header("Cache-Control", "public, max-age=300, s-maxage=1800");
   return {
     success: true,
     providers: getPublicAiCatalog(),
@@ -3430,7 +3441,7 @@ function rewriteGnmHtmlAssets(rawHtml: string): string {
 }
 
 fastify.get("/api/gnm/catalog", async (_req, reply) => {
-	reply.header("Cache-Control", "public, max-age=3600");
+	reply.header("Cache-Control", "public, max-age=3600, s-maxage=21600");
 	const now = Date.now();
 	if (gnmCatalogCache && gnmCatalogCache.expiresAt > now) {
 		return gnmCatalogCache.payload;

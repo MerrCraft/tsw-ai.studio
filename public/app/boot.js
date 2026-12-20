@@ -13,7 +13,7 @@
 			}
 			throw new Error("Your browser doesn't support service workers.");
 		}
-		return navigator.serviceWorker.register(responseSW, { scope: "/", updateViaCache: "none" });
+		return navigator.serviceWorker.register(responseSW, { scope: "/", updateViaCache: "imports" });
 	}
 
 	global.registerSW = registerSW;

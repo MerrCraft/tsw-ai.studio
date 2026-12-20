@@ -213,7 +213,7 @@
 			throw new Error("Your browser doesn't support service workers.");
 		}
 		var fallbackRegister = function () {
-			return navigator.serviceWorker.register("/app/worker.js", { scope: "/", updateViaCache: "none" });
+			return navigator.serviceWorker.register("/app/worker.js", { scope: "/", updateViaCache: "imports" });
 		};
 		window.registerSW = fallbackRegister;
 		return fallbackRegister();
@@ -313,14 +313,32 @@
 				ArrayBuffer.isView(body);
 			var maxAttempts = replayableBody ? 3 : 1;
 			var lastErr;
+			var targetRemote = remote;
+			var triedHttpsUpgrade = false;
+			var upperMethod = String(method || "GET").toUpperCase();
+			var canUpgradeHttp =
+				(upperMethod === "GET" || upperMethod === "HEAD") &&
+				targetRemote &&
+				targetRemote.protocol === "http:" &&
+				!/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(targetRemote.hostname || "");
+
 			for (var attempt = 1; attempt <= maxAttempts; attempt++) {
 				try {
-					return await origTransportRequest(remote, method, body, headers, signal);
+					return await origTransportRequest(targetRemote, method, body, headers, signal);
 				} catch (err) {
 					lastErr = err;
 					var msg = String((err && err.message) || err || "");
 					var isTransient = /\berror code (?:7|35|52|55|56)\b/i.test(msg);
-					if (!isTransient || attempt >= maxAttempts || (signal && signal.aborted)) {
+					if (!isTransient || (signal && signal.aborted)) {
+						throw err;
+					}
+					if (canUpgradeHttp && !triedHttpsUpgrade && attempt >= 2) {
+						triedHttpsUpgrade = true;
+						try {
+							targetRemote = new URL(targetRemote.href.replace(/^http:/i, "https:"));
+						} catch (e) {}
+					}
+					if (attempt >= maxAttempts) {
 						throw err;
 					}
 					await resetLibcurlSession();
@@ -332,6 +350,134 @@
 			throw lastErr;
 		};
 		return transport;
+	}
+
+	function escapeHtml(str) {
+		return String(str == null ? "" : str)
+			.replace(/&/g, "&amp;")
+			.replace(/</g, "&lt;")
+			.replace(/>/g, "&gt;")
+			.replace(/"/g, "&quot;")
+			.replace(/'/g, "&#39;");
+	}
+
+	function describeUpstreamError(err) {
+		var msg = String((err && err.message) || err || "");
+		var codeMatch = msg.match(/\berror code (\d+)\b/i);
+		var code = codeMatch ? parseInt(codeMatch[1], 10) : 0;
+		if (code === 6) {
+			return {
+				title: "Site could not be found",
+				detail: "The domain name could not be resolved (ERR_NAME_NOT_RESOLVED). Check the address for typos.",
+				codeLabel: "ERR_NAME_NOT_RESOLVED"
+			};
+		}
+		if (code === 7 || code === 28) {
+			return {
+				title: "Couldn't reach this site",
+				detail: "The remote server refused the connection or timed out (ERR_CONNECTION_TIMED_OUT).",
+				codeLabel: "ERR_CONNECTION_TIMED_OUT"
+			};
+		}
+		if (code === 35 || code === 51 || code === 60) {
+			return {
+				title: "Secure connection failed",
+				detail: "The site's SSL handshake failed when connecting through the proxy.",
+				codeLabel: "SSL handshake failed"
+			};
+		}
+		if (code === 52 || code === 55 || code === 56) {
+			return {
+				title: "This site didn't send a response",
+				detail: "The remote server closed the connection without sending any data (ERR_EMPTY_RESPONSE). The site may be offline or blocking proxy traffic.",
+				codeLabel: "ERR_EMPTY_RESPONSE"
+			};
+		}
+		return {
+			title: "This site can't be reached",
+			detail: "The proxy couldn't load this page right now. The site may be offline or refusing connections.",
+			codeLabel: "502 Bad Gateway"
+		};
+	}
+
+	function buildUpstreamErrorHtml(targetUrl, err) {
+		var info = describeUpstreamError(err);
+		var safeUrl = escapeHtml(targetUrl || "");
+		var safeTitle = escapeHtml(info.title);
+		var safeDetail = escapeHtml(info.detail);
+		var safeCode = escapeHtml(info.codeLabel);
+		return (
+			"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+			"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+			"<title>" + safeTitle + "</title>" +
+			"<style>" +
+			"html,body{margin:0;height:100%;background:#0b101b;color:#e6edf7;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}" +
+			"body{display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}" +
+			".card{max-width:460px;width:100%;background:#121a2b;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:24px;box-shadow:0 18px 48px rgba(0,0,0,.45)}" +
+			"h1{margin:0 0 10px;font-size:20px;line-height:1.3;color:#f8fafc}" +
+			"p{margin:0 0 14px;font-size:14px;line-height:1.55;color:#a5b4cc}" +
+			".url{margin:0 0 14px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);font-size:12px;color:#cbd5e1;word-break:break-all}" +
+			".code{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:#7c8da8;margin-bottom:16px}" +
+			"button{appearance:none;border:0;border-radius:10px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer;background:#3b82f6;color:#fff}" +
+			"button:hover{background:#2563eb}" +
+			"</style></head><body><main class=\"card\">" +
+			"<h1>" + safeTitle + "</h1>" +
+			"<p>" + safeDetail + "</p>" +
+			(safeUrl ? "<div class=\"url\">" + safeUrl + "</div>" : "") +
+			"<div class=\"code\">" + safeCode + "</div>" +
+			"<button type=\"button\" onclick=\"location.reload()\">Try again</button>" +
+			"</main></body></html>"
+		);
+	}
+
+	function attachFrameErrorHandler(tabFrame) {
+		if (!tabFrame || !tabFrame.hooks || !tabFrame.hooks.error || !tabFrame.hooks.error.request) return;
+		var Tap = window.$scramjet && window.$scramjet.Tap;
+		if (!Tap || typeof Tap.tap !== "function") return;
+		Tap.tap(tabFrame.hooks.error.request, function (ctx, props) {
+			var rawReq = ctx && ctx.rawrequest;
+			var err = ctx && ctx.error;
+			props.suppressError = true;
+			var dest = rawReq && rawReq.destination;
+			var mode = rawReq && rawReq.mode;
+			var isDocument = dest === "document" || dest === "iframe" || mode === "navigate";
+			if (isDocument) {
+				var targetUrl = "";
+				try {
+					if (rawReq && rawReq.rawUrl) {
+						if (window.$scramjet && typeof window.$scramjet.unrewriteUrl === "function" && tabFrame.context) {
+							targetUrl = window.$scramjet.unrewriteUrl(rawReq.rawUrl, tabFrame.context) || "";
+						}
+						if (!targetUrl) {
+							var parsed = new URL(rawReq.rawUrl);
+							var prefixPath = new URL(tabFrame.prefix, location.origin).pathname;
+							if (parsed.pathname.indexOf(prefixPath) === 0) {
+								targetUrl = decodeURIComponent(parsed.pathname.slice(prefixPath.length));
+							}
+						}
+					}
+				} catch (e) {}
+				props.setResponse = {
+					body: buildUpstreamErrorHtml(targetUrl, err),
+					status: 502,
+					statusText: "Bad Gateway",
+					headers: [
+						["content-type", "text/html; charset=utf-8"],
+						["cache-control", "no-store"]
+					]
+				};
+				return;
+			}
+			props.setResponse = {
+				body: "",
+				status: 502,
+				statusText: "Bad Gateway",
+				headers: [
+					["content-type", "text/plain; charset=utf-8"],
+					["cache-control", "no-store"]
+				]
+			};
+		});
 	}
 
 	async function initStreamingLibcurl(wispUrl, cacheBust) {
@@ -346,6 +492,15 @@
 		if (!libcurl.ready) {
 			throw new Error("Streaming transport runtime did not become ready.");
 		}
+		libcurl.logger = function (type, text) {
+			if (type === "error" && /Request ".*" failed with error code \d+/i.test(String(text || ""))) {
+				console.warn(text);
+				return;
+			}
+			if (type === "warn") console.warn(text);
+			else if (type === "error") console.error(text);
+			else console.log(text);
+		};
 		libcurl.transport = "wisp";
 		libcurl.set_websocket(wispUrl);
 		var session = new libcurl.HTTPSession({});
@@ -536,22 +691,30 @@
 		}
 	}
 
+	var ready = null;
+	var started = false;
+
 	function ensureReady() {
-		if (readyFailed) {
+		if (!ready || readyFailed) {
+			var isRetry = readyFailed;
 			readyFailed = false;
-			if (window.TSWEngine) window.TSWEngine.lastError = null;
+			started = true;
+			if (window.TSWEngine) {
+				window.TSWEngine.started = true;
+				window.TSWEngine.lastError = null;
+			}
 			emitEngineState(null, null);
-			ready = setup(true).then(function () {
+			ready = setup(isRetry).then(function () {
 				if (window.TSWEngine) window.TSWEngine.lastError = null;
 				emitEngineState(true, null);
 			}).catch(function (err) {
 				readyFailed = true;
 				if (window.TSWEngine) window.TSWEngine.lastError = err;
 				emitEngineState(false, err);
-				console.error("TSW runtime retry failed:", err);
+				console.error(isRetry ? "TSW runtime retry failed:" : "TSW runtime setup failed:", err);
 				throw err;
 			});
-			window.TSWEngine.ready = ready;
+			if (window.TSWEngine) window.TSWEngine.ready = ready;
 		}
 		return ready;
 	}
@@ -592,19 +755,21 @@
 		container.innerHTML = "";
 	}
 
-	var ready = setup(false).then(function () {
-		if (window.TSWEngine) window.TSWEngine.lastError = null;
-		emitEngineState(true, null);
-	}).catch(function (err) {
-		readyFailed = true;
-		if (window.TSWEngine) window.TSWEngine.lastError = err;
-		emitEngineState(false, err);
-		console.error("TSW runtime setup failed:", err);
-		throw err;
-	});
+	function prewarmOnUrlFocus(ev) {
+		var el = ev && ev.target;
+		if (!el || started) return;
+		if (el.id === "home-input" || el.id === "addr") {
+			document.removeEventListener("focusin", prewarmOnUrlFocus, true);
+			Promise.resolve(ensureReady()).catch(function () {});
+		}
+	}
+	if (typeof document !== "undefined") {
+		document.addEventListener("focusin", prewarmOnUrlFocus, true);
+	}
 
 	window.TSWEngine = {
 		ready: ready,
+		started: started,
 		lastError: null,
 		ensureReady: ensureReady,
 		setActiveContainer: function (container) {
@@ -632,6 +797,7 @@
 					}));
 				}
 				tabFrame = controller.createFrame(iframe, { plugins: plugins });
+				attachFrameErrorHandler(tabFrame);
 				tabFrame.element.addEventListener("load", function () {
 					if (loadCb) loadCb(decodeFrameUrl(tabFrame), container);
 				});

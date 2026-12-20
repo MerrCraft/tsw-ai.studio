@@ -13,8 +13,9 @@ function search(input, template) {
 	}
 
 	try {
-		const url = new URL(`http://${input}`);
-		if (url.hostname.includes(".")) return url.toString();
+		const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(input);
+		const url = new URL(`${isLocal ? "http" : "https"}://${input}`);
+		if (url.hostname.includes(".") || isLocal) return url.toString();
 	} catch (err) {
 		// input was not valid URL
 	}

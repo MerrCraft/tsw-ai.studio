@@ -12,21 +12,17 @@
 <meta name="twitter:title" content="NumberPath | K-12 Math Learning &amp; Practice">
 <meta name="twitter:description" content="Interactive K-12 math learning, algebra practice, and scientific calculation tools.">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"EducationalOrganization","name":"NumberPath","description":"K-12 math learning modules, algebra practice, geometry lessons, and scientific calculation tools."}</script>
+<meta name="google-adsense-account" content="ca-pub-2213947555561870">
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2213947555561870"
+     crossorigin="anonymous"></script>
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#020308">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="icon" id="fav" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 1.5l12.5 7.25v14.5L16 30.5 3.5 23.25V8.75z' fill='%233367d6'/%3E%3Crect x='10.5' y='12.2' width='11' height='2.6' rx='1.1' fill='%23fff'/%3E%3Crect x='10.5' y='17.2' width='11' height='2.6' rx='1.1' fill='%23fff'/%3E%3C/svg%3E">
-<link rel="preload" href="/app/boot.js" as="script">
-<link rel="preload" href="/app/runtime.js" as="script">
-<link rel="preload" href="/lib/core/scramjet.js" as="script">
-<link rel="preload" href="/files/ctrl/controller.api.js" as="script">
-<link rel="preload" href="/files/utils/scramjet-utils.js" as="script">
-<link rel="modulepreload" href="/files/wasm/libcurl.mjs">
-<link rel="preload" href="/files/wasm/libcurl.wasm" as="fetch" crossorigin="anonymous">
-<link rel="preload" href="/lib/core/scramjet.wasm" as="fetch" crossorigin="anonymous">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"></noscript>
 <style>
 :root {
   --void: #020308;
@@ -110,19 +106,23 @@ html, body { height: 100%; background: var(--void); color: var(--ink); overflow:
   gap: .55rem;
   max-width: 760px;
   width: min(94%, 760px);
+  min-height: 189px;
   margin: 1rem auto 0;
   justify-content: center;
+  align-content: start;
 }
 @media (max-width: 520px) {
   .links {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     max-width: 440px;
+    min-height: 285px;
     gap: .45rem;
   }
 }
 @media (max-width: 360px) {
   .links {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    min-height: 382px;
   }
 }
 .shortcut-card {
@@ -362,12 +362,13 @@ html, body { height: 100%; background: var(--void); color: var(--ink); overflow:
   background: rgba(11,14,23,.78); border: 1px solid var(--edge); border-radius: 999px; padding: .4rem .85rem .4rem .7rem;
   color: var(--steel); font-size: .82rem; line-height: 1.25; backdrop-filter: blur(6px); }
 .status svg { width: 1rem; height: 1rem; flex: none; }
-.dot { width: .55rem; height: .55rem; border-radius: 50%; flex: none; background: #6b7488; }
-.status[data-s="up"] .dot { background: #3ddc84; box-shadow: 0 0 0 0 rgba(61,220,132,.5); animation: pulse 2.4s infinite; }
+.dot { width: .55rem; height: .55rem; border-radius: 50%; flex: none; background: #6b7488; position: relative; }
+.status[data-s="up"] .dot { background: #3ddc84; }
+.status[data-s="up"] .dot::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: rgba(61,220,132,.55); animation: pulse 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite; pointer-events: none; }
 .status[data-s="down"] .dot { background: #ef5350; }
 .status[data-s="up"] { color: #b6c4bd; }
 .status[data-s="down"] { color: #f0b4b4; }
-@keyframes pulse { 70% { box-shadow: 0 0 0 .45rem rgba(61,220,132,0); } 100% { box-shadow: 0 0 0 0 rgba(61,220,132,0); } }
+@keyframes pulse { 0% { transform: scale(1); opacity: .7; } 70% { transform: scale(2.4); opacity: 0; } 100% { transform: scale(2.4); opacity: 0; } }
 @media (max-width: 640px) { .note { bottom: 3.4rem; } }
 
 /* change log */
@@ -618,7 +619,7 @@ body.sidebar-collapsed #sidebar { box-shadow:8px 0 30px rgba(0,0,0,.14); }
   background: rgba(14,18,30,.97); border: 1px solid #44303a; border-radius: 14px; padding: 1rem 1.1rem;
   box-shadow: 0 12px 40px rgba(0,0,0,.55); }
 .diag[hidden] { display: none; }
-.diag h3 { font-size: 1rem; font-weight: 600; margin: 0 1.6rem .3rem 0; color: #f0c4c4; }
+.diag h2, .diag h3 { font-size: 1rem; font-weight: 600; margin: 0 1.6rem .3rem 0; color: #f0c4c4; }
 .diag.soft { border-color: var(--edge); }
 .diag.soft h3 { color: var(--ink); }
 .diag p { color: #aab3c6; font-size: .9rem; }
@@ -684,9 +685,9 @@ body.sidebar-collapsed #sidebar { box-shadow:8px 0 30px rgba(0,0,0,.14); }
 .clock[hidden] { display: none; }
 .tag { transition: opacity .4s; }
 #splash { position: fixed; inset: 0; z-index: 50; background: var(--void); display: flex; flex-direction: column;
-  align-items: center; justify-content: center; gap: 1.4rem; transition: opacity .6s; animation: spgone .01s 7s forwards; }
+  align-items: center; justify-content: center; gap: 1.4rem; transition: opacity .3s ease; }
+#splash[hidden] { display: none !important; }
 #splash.out { opacity: 0; pointer-events: none; }
-@keyframes spgone { to { opacity: 0; visibility: hidden; pointer-events: none; } }
 .sp-mark { font-size: clamp(2.4rem, 9vw, 4rem); font-weight: 200; letter-spacing: .32em; padding-left: .32em; }
 .sp-mark b { font-weight: 600; color: var(--blue); letter-spacing: .1em; margin-left: .35em; font-size: .55em; }
 .sp-bar { width: 9rem; height: 2px; background: var(--edge); overflow: hidden; border-radius: 2px; }
@@ -2545,6 +2546,7 @@ body.sidebar-collapsed .sb-menu-item .sb-soon-badge {
   font-size: 1.6rem;
   margin-bottom: .8rem;
 }
+.chat-blank-state h3,
 .chat-blank-state h4 {
   color: #e2e8f0;
   font-size: 1.05rem;
@@ -3605,24 +3607,23 @@ body.sidebar-collapsed .sb-menu-item .sb-soon-badge {
   color: #fca5a5;
 }
 
-/* Chat Attention Pulse & Glow Notification */
+/* Chat Attention Pulse & Glow Notification (GPU-composited) */
 @keyframes chatGlowPulse {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.7), 0 0 16px rgba(59, 130, 246, 0.6);
-    border-color: rgba(96, 165, 250, 0.9);
-    background: rgba(59, 130, 246, 0.2);
-    transform: translateY(0);
+    opacity: 0.84;
+    transform: translateY(0) scale(1);
   }
   50% {
-    box-shadow: 0 0 0 7px rgba(59, 130, 246, 0), 0 0 28px rgba(59, 130, 246, 0.95);
-    border-color: #93c5fd;
-    background: rgba(59, 130, 246, 0.35);
-    transform: translateY(-1.5px);
+    opacity: 1;
+    transform: translateY(-1.5px) scale(1.015);
   }
 }
 .sb-menu-item.chat-has-attention {
   animation: chatGlowPulse 1.8s infinite ease-in-out !important;
   color: #93c5fd !important;
+  border-color: rgba(96, 165, 250, 0.9) !important;
+  background: rgba(59, 130, 246, 0.24) !important;
+  box-shadow: 0 0 18px rgba(59, 130, 246, 0.55) !important;
   position: relative !important;
 }
 .chat-unread-corner-badge {
@@ -3745,8 +3746,8 @@ body.sidebar-collapsed .sb-menu-item .sb-soon-badge {
   animation: pingGlow 2s infinite ease-in-out;
 }
 @keyframes pingGlow {
-  0%, 100% { box-shadow: 0 0 6px rgba(234, 179, 8, 0.4); }
-  50% { box-shadow: 0 0 14px rgba(234, 179, 8, 0.85); }
+  0%, 100% { opacity: 0.88; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.03); }
 }
 
 /* Emoji Picker & Input Wrapper */
@@ -4321,11 +4322,18 @@ html[data-theme="light"] body.sidebar-collapsed .sb-menu-item .sb-new-tag {
   padding: .28rem .85rem;
   border-radius: 999px;
   margin: .35rem auto 1.25rem auto;
+  min-height: 1.45rem;
   letter-spacing: .01em;
   max-width: 92%;
   box-sizing: border-box;
   clear: both;
-  animation: weatherFadeInSlideUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.weather-overlay.is-ready {
+  opacity: 1;
+  visibility: visible;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -4818,11 +4826,12 @@ button { transition: background-color .15s ease, border-color .15s ease, color .
 
 /* Skeleton Cards */
 .gnm-skel-card { border:1px solid var(--edge); border-radius:12px; background:var(--panel); overflow:hidden; }
-.gnm-skel-thumb { width:100%; aspect-ratio:16/10; background:linear-gradient(90deg, rgba(255,255,255,.03) 0%, rgba(255,255,255,.07) 50%, rgba(255,255,255,.03) 100%); background-size:200% 100%; animation:gnmSkelShimmer 1.3s ease-in-out infinite; }
+.gnm-skel-thumb { position:relative; overflow:hidden; width:100%; aspect-ratio:16/10; background:rgba(255,255,255,.04); }
+.gnm-skel-thumb::after { content:''; position:absolute; inset:0; background:linear-gradient(90deg, transparent 0%, rgba(255,255,255,.07) 50%, transparent 100%); animation:gnmSkelShimmer 1.3s ease-in-out infinite; }
 .gnm-skel-body { padding:.72rem .85rem .8rem; display:flex; flex-direction:column; gap:.42rem; }
 .gnm-skel-line { height:11px; border-radius:5px; background:rgba(255,255,255,.06); width:76%; }
 .gnm-skel-line.short { height:9px; width:48%; opacity:.65; }
-@keyframes gnmSkelShimmer { 0% { background-position:200% 0; } 100% { background-position:-200% 0; } }
+@keyframes gnmSkelShimmer { 0% { transform:translateX(-100%); } 100% { transform:translateX(100%); } }
 
 .gnm-state-box { max-width:1380px; margin:2.5rem auto; padding:2.2rem 1.25rem; border:1px dashed var(--edge); border-radius:12px; text-align:center; color:var(--steel); font-size:.88rem; }
 .gnm-state-box button { margin-top:.85rem; height:2.25rem; padding:0 1rem; border:1px solid var(--edge); border-radius:8px; background:var(--panel); color:var(--ink); font-size:.82rem; font-weight:580; cursor:pointer; transition:border-color .15s,color .15s; }
@@ -4922,7 +4931,7 @@ html.reduced-motion #gnm-tab .gnm-card, html.reduced-motion #gnm-tab .gnm-fav-bt
 .public-msg-row:hover .msg-actions,.public-msg-row:focus-within .msg-actions,.dm-msg-row:hover .msg-actions,.dm-msg-row:focus-within .msg-actions{opacity:1}
 .chat-status-dot,.chat-friend-av .chat-status-dot{transition:background .2s ease,box-shadow .2s ease}
 .chat-friend-av .chat-status-dot[style*="#22c55e"]{box-shadow:0 0 0 2px #0b1220,0 0 8px rgba(34,197,94,.7);animation:tsw-online-pulse 2s infinite}
-@keyframes tsw-online-pulse{0%,100%{box-shadow:0 0 0 2px #0b1220,0 0 4px rgba(34,197,94,.35)}50%{box-shadow:0 0 0 2px #0b1220,0 0 10px rgba(34,197,94,.85)}}
+@keyframes tsw-online-pulse{0%,100%{transform:scale(1);opacity:.85}50%{transform:scale(1.16);opacity:1}}
 @media(hover:none){.msg-actions{opacity:1}}
 </style>
 <style id="tsw-modern-roles-alerts">
@@ -6626,8 +6635,8 @@ html.reduced-motion .cl-bulb,html.reduced-motion .cl-shift,html.reduced-motion .
 </style>
 
 <style id="tsw-loading-and-settings-polish">
-/* Simple first-load screen. */
-#splash{background:#000!important;gap:0!important;align-items:center;justify-content:center;opacity:1;transition:opacity .18s ease;animation:spgone .01s 2.5s forwards}
+/* Non-blocking splash screen (hidden on initial paint to preserve fast FCP/LCP). */
+#splash{background:#000!important;gap:0!important;align-items:center;justify-content:center;opacity:1;transition:opacity .18s ease}
 #splash .sp-mark{font:400 1rem/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;letter-spacing:0;color:#fff;text-shadow:none}
 #splash .sp-mark b{display:none}
 #splash .sp-bar{display:none}
@@ -7159,10 +7168,101 @@ html[data-theme="light"] #settings .setting-control input[type="password"],html[
 .ck-offline-btn{height:2.2rem;padding:0 1.15rem;border:0;border-radius:6px;background:#1a73e8;color:#ffffff;font-size:.84rem;font-weight:550;cursor:pointer}
 .ck-offline-btn:hover{background:#1765cc}
 </style>
+<style id="tsw-smooth-motion">
+/* Smooth motion & micro-interaction timing only — preserves 100% of the original UI look */
+:root {
+  --tsw-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --tsw-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+#home .field {
+  transition: border-color 0.22s var(--tsw-ease-out), background-color 0.22s var(--tsw-ease-out), box-shadow 0.24s var(--tsw-ease-out), transform 0.22s var(--tsw-ease-out);
+}
+#home .field .go {
+  transition: transform 0.18s var(--tsw-ease-out), background-color 0.18s ease, box-shadow 0.2s var(--tsw-ease-out), opacity 0.18s ease;
+}
+#home .field .go:hover {
+  transform: scale(1.04);
+}
+#home .field .go:active {
+  transform: scale(0.95);
+}
+.shortcut-card,
+.shortcut-add-card {
+  transition: transform 0.22s var(--tsw-ease-out), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.24s var(--tsw-ease-out), color 0.18s ease;
+}
+.shortcut-card:hover,
+.shortcut-add-card:hover {
+  transform: translateY(-3px);
+}
+.shortcut-card:active,
+.shortcut-add-card:active {
+  transform: translateY(-1px) scale(0.985);
+}
+#sidebar {
+  transition: width 0.26s var(--tsw-ease-out), transform 0.26s var(--tsw-ease-out), box-shadow 0.26s var(--tsw-ease-out);
+}
+#sidebar .sb-tab,
+#sidebar .sb-icon-btn,
+#sidebar .sb-newtab-btn,
+#sidebar .sb-menu-item,
+#sidebar .sb-folder-header,
+#sidebar .sb-subtab {
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s var(--tsw-ease-out), box-shadow 0.2s ease;
+}
+#sidebar .sb-tab-slider {
+  transition: transform 0.24s var(--tsw-ease-out), height 0.22s var(--tsw-ease-out), opacity 0.18s ease;
+}
+#sidebar .sb-icon-btn:active:not(:disabled),
+#sidebar .sb-newtab-btn:active,
+#sidebar .sb-menu-item:active {
+  transform: scale(0.96);
+}
+.bar .addr,
+.bar button,
+.settings-btn,
+.settings-seg-btn,
+.settings-swatch-btn,
+.setting-row,
+.gnm-card,
+.gnm-act-btn {
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.2s var(--tsw-ease-out), box-shadow 0.22s var(--tsw-ease-out);
+}
+.settings-swatch-btn:hover {
+  transform: scale(1.1);
+}
+.settings-swatch-btn:active,
+.settings-btn:active,
+.settings-seg-btn:active {
+  transform: scale(0.96);
+}
+@keyframes tswSmoothPanelIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.overlay:not([hidden]) .panel {
+  animation: tswSmoothPanelIn 0.24s var(--tsw-ease-out) both;
+}
+html.reduced-motion #home .field,
+html.reduced-motion #home .field .go,
+html.reduced-motion .shortcut-card,
+html.reduced-motion .shortcut-add-card,
+html.reduced-motion #sidebar,
+html.reduced-motion #sidebar .sb-tab,
+html.reduced-motion #sidebar .sb-tab-slider,
+html.reduced-motion .overlay:not([hidden]) .panel {
+  transition: none !important;
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .overlay:not([hidden]) .panel {
+    animation: none !important;
+  }
+}
+</style>
   <script src="/privacy-cloak.js" defer></script>
 </head>
 <body>
-<div id="splash" aria-live="polite"><div class="sp-mark">Loading NumberPath lessons...</div></div>
+<div id="splash" aria-live="polite" hidden><div class="sp-mark">Loading NumberPath lessons...</div></div>
 <section id="numberpath-curriculum" hidden aria-hidden="true">
   <h1>NumberPath | K-12 Math Learning &amp; Practice</h1>
   <p>Structured K-12 mathematics learning modules, step-by-step problem sets, scientific graphing practice, and CCSS-aligned study guides.</p>
@@ -7172,7 +7272,7 @@ html[data-theme="light"] #settings .setting-control input[type="password"],html[
     <li>Geometry &amp; Trigonometry: Unit circle ratios, congruence proofs, and coordinate transformations (CCSS.MATH.CONTENT.HSG)</li>
   </ul>
 </section>
-<video id="bgvid" muted loop playsinline preload="auto" aria-hidden="true" hidden></video>
+<video id="bgvid" muted loop playsinline preload="none" aria-hidden="true" hidden></video>
 <canvas id="sky" aria-hidden="true"></canvas>
 <!-- Left Vertical Sidebar Navigation (Arc/Edge Style with Tabs & Bottom Menu) -->
 <aside id="sidebar" aria-label="Sidebar Navigation">
@@ -7447,7 +7547,7 @@ html[data-theme="light"] #settings .setting-control input[type="password"],html[
       <main class="chat-convo-pane" id="chat-convo-pane" style="display:none;">
         <div class="chat-blank-state" id="chat-blank-state">
           <div class="chat-blank-icon">💬</div>
-          <h4 id="chat-blank-title">Direct Messages</h4>
+          <h3 id="chat-blank-title">Direct Messages</h3>
           <p id="chat-blank-desc">Select a friend or add a username on the left to start chatting.</p>
           <button type="button" class="primary" id="chat-sign-in-prompt-btn" style="margin-top:1.1rem;display:none;">Sign In</button>
         </div>
@@ -7997,6 +8097,15 @@ html[data-theme="light"] #settings .setting-control input[type="password"],html[
                 <input type="checkbox" class="tsw-switch" id="set-aboutblank-redirect" role="switch">
               </div>
             </div>
+            <div class="setting-row" data-search="numberpath fake screen cloak blur switch tab cover hide">
+              <div class="setting-info">
+                <label class="setting-label" for="set-np-cover">NumberPath screen cloak on blur</label>
+                <p class="setting-hint">Covers the screen with a NumberPath page when you switch tabs or click off the site.</p>
+              </div>
+              <div class="setting-control">
+                <input type="checkbox" class="tsw-switch" id="set-np-cover" role="switch">
+              </div>
+            </div>
             <div class="setting-row" data-search="tab disguise preset schoology classroom docs canvas khan clever">
               <div class="setting-info">
                 <label class="setting-label" for="set-disguise">Tab disguise</label>
@@ -8034,7 +8143,7 @@ html[data-theme="light"] #settings .setting-control input[type="password"],html[
                 <label class="setting-label" for="set-bg">Background scene</label>
               </div>
               <div class="setting-control">
-                <select id="set-bg"><option value="mesh">TSW Liquid Mesh (interactive)</option><option value="stars">Stars</option><option value="solid">Custom</option><option value="video">Video</option><option value="ice">Ice waves</option><option value="aurora">Aurora Flow</option></select>
+                <select id="set-bg"><option value="stars">Stars</option><option value="mesh">Liquid Mesh</option><option value="solid">Custom Solid</option><option value="video">Video</option><option value="ice">Ice Waves</option><option value="aurora">Aurora Flow</option></select>
               </div>
             </div>
             <div class="setting-row" data-search="custom background color solid hex">
@@ -8108,14 +8217,14 @@ html[data-theme="light"] #settings .setting-control input[type="password"],html[
               </div>
               <div class="setting-control" style="justify-content:space-between;width:100%;">
                 <div class="settings-swatches" role="group" aria-label="Accent color swatches">
-                  <button type="button" class="settings-swatch-btn" data-accent-val="holiday" title="Cranberry &amp; Gold" aria-label="Cranberry and Gold" style="--swatch-color:#c9454e"></button>
+                  <button type="button" class="settings-swatch-btn" data-accent-val="holiday" title="Holiday (Cranberry &amp; Gold)" aria-label="Holiday" style="--swatch-color:#c9454e"></button>
                   <button type="button" class="settings-swatch-btn" data-accent-val="blue" title="Blue" aria-label="Blue" style="--swatch-color:#5aa2ff"></button>
-                  <button type="button" class="settings-swatch-btn" data-accent-val="green" title="Green" aria-label="Green" style="--swatch-color:#46d38a"></button>
+                  <button type="button" class="settings-swatch-btn" data-accent-val="green" title="Emerald" aria-label="Emerald" style="--swatch-color:#46d38a"></button>
                   <button type="button" class="settings-swatch-btn" data-accent-val="pink" title="Pink" aria-label="Pink" style="--swatch-color:#ff6fb1"></button>
                   <button type="button" class="settings-swatch-btn" data-accent-val="orange" title="Orange" aria-label="Orange" style="--swatch-color:#ff9a4d"></button>
                   <button type="button" class="settings-swatch-btn" data-accent-val="violet" title="Violet" aria-label="Violet" style="--swatch-color:#a78bfa"></button>
                 </div>
-                <select id="set-accent" style="min-width:170px;"><option value="holiday">Cranberry &amp; Gold</option><option value="blue">Blue</option><option value="green">Green</option><option value="pink">Pink</option><option value="orange">Orange</option><option value="violet">Violet</option></select>
+                <select id="set-accent" style="min-width:170px;"><option value="holiday">Holiday (Cranberry &amp; Gold)</option><option value="blue">Blue</option><option value="green">Emerald</option><option value="pink">Pink</option><option value="orange">Orange</option><option value="violet">Violet</option></select>
               </div>
             </div>
             <div class="setting-row" data-search="clock 12 hour 24 hour time">
@@ -8288,7 +8397,7 @@ html[data-theme="light"] #settings .setting-control input[type="password"],html[
         <div><dt>Server uptime</dt><dd id="i-up">-</dd></div>
       </dl>
       <p class="hint" style="margin-top:.9rem">Response time is the round trip to the server. Proxy ping is the time to open the proxy's WebSocket connection, so it includes connection setup and reads higher than a plain ping.</p>
-      <h4 class="subh">History <small style="color:var(--steel);font-weight:400">checks from this browser</small></h4>
+      <h3 class="subh">History <small style="color:var(--steel);font-weight:400">checks from this browser</small></h3>
       <div class="hist" id="hist" aria-label="Recent checks"></div>
       <p class="hint" id="hist-sum"></p>
       <div class="row"><button class="primary" type="button" id="i-refresh">Refresh</button><button class="plain" type="button" id="i-clear">Clear history</button></div>
@@ -10542,8 +10651,8 @@ html[data-theme="light"] .tsw-toast-item.is-ok{background:#f0fdf4;border-color:#
 <main id="home">
   <div class="hero">
     <h1 class="mark"><span class="logo-initial">T<span class="santa-hat" aria-hidden="true"><svg viewBox="0 0 120 100" xmlns="http://www.w3.org/2000/svg"><defs><radialGradient id="tswHatBody" cx="38%" cy="32%" r="70%"><stop offset="0" stop-color="#f24955"/><stop offset=".38" stop-color="#cc1e2e"/><stop offset=".75" stop-color="#960f1e"/><stop offset="1" stop-color="#5d0610"/></radialGradient><linearGradient id="tswHatTail" x1=".1" y1="0" x2=".95" y2="1"><stop offset="0" stop-color="#b81727"/><stop offset=".55" stop-color="#890c19"/><stop offset="1" stop-color="#57050d"/></linearGradient><linearGradient id="tswHatSheen" x1=".1" y1=".1" x2=".8" y2=".85"><stop offset="0" stop-color="#ff9ca1" stop-opacity=".46"/><stop offset=".45" stop-color="#ef4753" stop-opacity=".16"/><stop offset="1" stop-color="#8b0e1b" stop-opacity="0"/></linearGradient><radialGradient id="tswFurGrad" cx="46%" cy="26%" r="76%"><stop offset="0" stop-color="#ffffff"/><stop offset=".52" stop-color="#f8f4ec"/><stop offset=".84" stop-color="#dfd8cc"/><stop offset="1" stop-color="#bbb3a5"/></radialGradient><radialGradient id="tswPomGrad" cx="38%" cy="30%" r="70%"><stop offset="0" stop-color="#ffffff"/><stop offset=".52" stop-color="#f7f2e8"/><stop offset=".85" stop-color="#dad2c6"/><stop offset="1" stop-color="#b4aca0"/></radialGradient><filter id="tswSoftBlur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="1.5"/></filter></defs><!-- Velvet drooping tail behind front fold --><path d="M54 11c24-2 45 13 49 41l-11 4c-4-16-16-26-36-28Z" fill="url(#tswHatTail)"/><!-- Soft highlight on upper arch of drooping tail --><path d="M61 13c18 2 33 13 38 34-4-14-16-24-35-28Z" fill="#e03240" opacity=".42"/><!-- Deep shadow under the fold where tail tucks behind crown --><path d="M58 21c12 3 23 11 30 23-5-8-14-14-27-16Z" fill="#3a0308" opacity=".62" filter="url(#tswSoftBlur)"/><!-- Main plush velvet crown --><path d="M14 66C18 35 36 12 58 10c12 0 18 7 15 17-3 10-7 19 6 33-20 9-46 11-65 6Z" fill="url(#tswHatBody)"/><!-- Velvet sheen along left/top dome --><path d="M20 60C23 37 38 18 56 14c7-1 12 2 12 8-1 7-6 15-4 24 1 6 5 11 9 14-16 6-36 7-53 0Z" fill="url(#tswHatSheen)"/><!-- Natural fabric gather creases above cuff --><path d="M26 65c6-10 10-19 10-28-1 10 0 19 3 28Z" fill="#54050d" opacity=".32"/><path d="M50 66c2-8 6-15 13-20-4 7-6 13-5 19Z" fill="#54050d" opacity=".3"/><!-- Contact shadow cast by crown onto fur cuff --><path d="M13 64c20 6 46 4 66-5 2 3-1 6-6 8-20 8-44 9-61 3-3-1-2-5 1-6Z" fill="#220507" opacity=".36" filter="url(#tswSoftBlur)"/><!-- Plush scalloped fur cuff hugging the T --><path d="M10 69c-4-4-3-10 3-12 4-4 10-4 15-1 5-3 12-3 17 0 6-3 13-3 18-1 5-3 11-3 16 0 5-2 10 1 10 6 1 5-3 10-9 11-5 3-12 4-18 2-6 3-14 4-21 2-6 3-14 3-20 0-5 2-11 0-12-5 0-1 0-2 1-2Z" fill="url(#tswFurGrad)"/><!-- Soft illuminated fur wisps along top cuff edge --><path d="M14 63c5-3 12-3 17-1M37 61c6-3 13-3 19-1M60 60c6-3 12-3 17-1" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" opacity=".85"/><!-- Soft ambient shadow along bottom of fur cuff --><path d="M12 73c18 6 49 5 69-5 3-1 5-3 6-6-2 4-7 7-13 9-19 7-44 8-60 2-3-1-4-3-4-5 0 2 1 4 2 5Z" fill="#a8a094" opacity=".58"/><!-- Fluffy scalloped pom-pom at tip --><path d="M90 54c-1-5 3-9 8-9 3-4 9-3 11 1 5 1 7 6 5 10 2 5-2 10-7 10-3 4-9 3-12-1-4-1-7-6-5-11Z" fill="url(#tswPomGrad)"/><path d="M93 50c3-3 8-4 12-1M109 53c2 3 1 7-1 10" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" opacity=".8"/><path d="M91 59c3 5 10 7 16 2-3 4-11 5-16-2Z" fill="#a59d90" opacity=".5"/></svg></span></span>SW<b>v2</b></h1>
-    <p class="clock" id="clock"></p>
-    <div class="weather-overlay" id="home-weather" role="status" style="display:none;"></div>
+    <p class="clock" id="clock">Merry Christmas!</p>
+    <div class="weather-overlay" id="home-weather" role="status"></div>
     <div class="search-lights-wrap">
       <div class="search-lights-layer search-lights-back" id="home-lights-back" aria-hidden="true"></div>
       <form class="field" id="home-form" autocomplete="off">
@@ -10849,7 +10958,7 @@ html[data-theme="light"] .tsw-toast-item.is-ok{background:#f0fdf4;border-color:#
   <div id="view"></div>
   <div class="diag" id="diag" hidden role="status">
     <button class="x" id="diag-x" aria-label="Dismiss">&times;</button>
-    <h3 id="diag-t"></h3>
+    <h2 id="diag-t"></h2>
     <p id="diag-p"></p>
     <div class="row">
       <button class="plain" type="button" id="diag-reload">Retry</button>
@@ -14703,8 +14812,8 @@ store.remove = store.del;
 
   function opt() {
     var o = window.TSWSky || {}, bg = BGS.indexOf(o.bg) >= 0 ? o.bg : 'stars';
-    if (bg === 'video' && !window.TSWVideoOk) bg = 'stars';   /* stars until the video is really playing */
-    return { stars: o.stars !== false, shoot: !!o.shoot, saucer: !!o.saucer, bg: bg, season: o.season || 'snow', solid: o.solid || '#0a0f1c', accent: o.accent || '#5aa2ff' };
+    if (bg === 'video' && !window.TSWVideoOk) bg = 'stars';   /* night sky until video is really playing */
+    return { stars: o.stars !== false, shoot: !!o.shoot, saucer: !!o.saucer, bg: bg, season: o.season || 'snow', solid: o.solid || '#0a0f1c', accent: o.accent || '#c9454e' };
   }
   function seasonOf(o) {
     if (o.season === 'off') return '';
@@ -14715,7 +14824,7 @@ store.remove = store.del;
     return '';
   }
   function size() {
-    dpr = Math.min(window.devicePixelRatio || 1, 1.25);
+    dpr = Math.min(window.devicePixelRatio || 1, innerWidth <= 768 ? 1 : 1.25);
     w = innerWidth; h = innerHeight;
     c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -16096,6 +16205,10 @@ store.remove = store.del;
       return;
     }
     still = mqReduced || document.documentElement.classList.contains('reduced-motion');
+    if (w <= 768 && lastFrameT && (t - lastFrameT) < 31) {
+      skyRafId = requestAnimationFrame(frame);
+      return;
+    }
     var dt = lastFrameT ? Math.min(0.05, Math.max(0.001, (t - lastFrameT) / 1000)) : 0.0167;
     var stepMul = dt * 60;
     lastFrameT = t;
@@ -16313,6 +16426,7 @@ store.remove = store.del;
       document.body.style.cursor = '';
     }
   }
+  window.TSWKickSky = kickSky;
   document.addEventListener('visibilitychange', kickSky);
   window.addEventListener('tsw-tab-changed', kickSky);
   if (typeof MutationObserver === 'function') {
@@ -16392,7 +16506,7 @@ store.remove = store.del;
     clearTimeout(skyResizeTimer);
     skyResizeTimer = setTimeout(size, 120);
   }, { passive: true });
-  size(); kickSky();
+  requestAnimationFrame(function () { setTimeout(function () { size(); kickSky(); }, 100); });
 })();
 
 /* ===================== video background ===================== */
@@ -16617,6 +16731,8 @@ var STATUS_NOTICE = '';
         engineOk = false;
         paint();
       });
+    } else if (window.TSWEngine && typeof window.TSWEngine.ensureReady === 'function') {
+      engineOk = true;
     } else {
       engineOk = false;
     }
@@ -16658,6 +16774,7 @@ var STATUS_NOTICE = '';
     }
     return attempt(msTimeout || 8000).then(function (ok) {
       if (ok) return true;
+      if (window.TSWIsRateLimited && window.TSWIsRateLimited()) return false;
       return new Promise(function (resolve) {
         setTimeout(function () {
           attempt(msTimeout || 8000).then(resolve);
@@ -16791,22 +16908,22 @@ var STATUS_NOTICE = '';
     lastActive = now;
     if (now - lastActivityCheck < 5000) return;
     lastActivityCheck = now;
-    if (document.visibilityState === 'visible' && !pingInFlight && ((pingOk === false && now - lastPing > 60000) || now - lastPing > 300000)) {
+    if (document.visibilityState === 'visible' && !pingInFlight && ((pingOk === false && now - lastPing > 60000) || now - lastPing > 600000)) {
       ping();
     }
   }
   ['pointerdown', 'keydown'].forEach(function (ev) { addEventListener(ev, activity, { passive: true }); });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && !pingInFlight && ((pingOk === false && Date.now() - lastPing > 60000) || Date.now() - lastPing >= 300000)) {
+    if (document.visibilityState === 'visible' && !pingInFlight && ((pingOk === false && Date.now() - lastPing > 60000) || Date.now() - lastPing >= 600000)) {
       ping();
     }
   });
   setInterval(function () {
-    if (document.visibilityState === 'visible' && !pingInFlight && Date.now() - lastActive < 600000 && Date.now() - lastPing >= 300000) {
+    if (document.visibilityState === 'visible' && !pingInFlight && Date.now() - lastActive < 900000 && Date.now() - lastPing >= 900000) {
       ping();
     }
-  }, 60000);
-  var cachedBootStatus = window.TSWReadCache ? window.TSWReadCache('tsw.status_v1', 90000, true) : null;
+  }, 180000);
+  var cachedBootStatus = window.TSWReadCache ? window.TSWReadCache('tsw.status_v1', 900000, true) : null;
   if (cachedBootStatus && cachedBootStatus.ok) {
     pingOk = true;
     lastMs = cachedBootStatus.ms || 0;
@@ -16815,9 +16932,9 @@ var STATUS_NOTICE = '';
   } else {
     paint();
     if (window.TSWScheduleBootWork) {
-      window.TSWScheduleBootWork(function () { ping(); }, 250);
+      window.TSWScheduleBootWork(function () { ping(); }, 1200);
     } else {
-      setTimeout(function () { ping(); }, 250);
+      setTimeout(function () { ping(); }, 1200);
     }
   }
 })();
@@ -16963,19 +17080,18 @@ var STATUS_NOTICE = '';
   };
   var D = { engine: 'ddg', stars: true, shoot: false, saucer: false, title: '', icon: 'default', disguise: 'none', bg: 'stars', season: 'snow', solid: '#0a0f1c',
             vsrc: 'site', vbright: 60, accent: 'holiday', clock: '12', panel: 'standard', theme: 'dark', rain: false, rainVol: 40, reducedMotion: false, panicKey: '', panicUrl: '',
-            aboutBlankAuto: false, aboutBlankRedirect: false,
+            aboutBlankAuto: false, aboutBlankRedirect: false, numberpathCover: false,
             cloakPreset: 'calculator', cloakKey: '`', cloakOnLoad: false, cloakBlur: false, cloakMute: true, cloakPin: '2026' };
   var cfg = {};
   Object.keys(D).forEach(function (k) { cfg[k] = store.get('tsw.' + k, D[k]); });
-  /* One-time holiday background reset: older saved preferences could keep the winter canvas disabled. */
-  if (!store.get('tsw.christmas26_background_default', false)) {
-    cfg.bg = 'stars'; cfg.season = 'snow'; cfg.stars = true;
-    store.set('tsw.bg', 'stars'); store.set('tsw.season', 'snow'); store.set('tsw.stars', true);
-    store.set('tsw.christmas26_background_default', true);
-  }
-  if (!store.get('tsw.holiday26_accent', false)) {
-    if (cfg.accent === 'blue') { cfg.accent = 'holiday'; store.set('tsw.accent', 'holiday'); }
-    store.set('tsw.holiday26_accent', true);
+  /* Restore original classic holiday look for any browser that previously ran the temporary modern migration. */
+  if (!store.get('tsw.restore_classic_ui_v1', false)) {
+    if (store.get('tsw.modern_studio_v1', false) || cfg.bg === 'horizon' || cfg.bg === 'studio') {
+      cfg.bg = 'stars'; cfg.season = 'snow'; cfg.stars = true; cfg.accent = 'holiday'; cfg.solid = '#0a0f1c';
+      store.set('tsw.bg', 'stars'); store.set('tsw.season', 'snow'); store.set('tsw.stars', true);
+      store.set('tsw.accent', 'holiday'); store.set('tsw.solid', '#0a0f1c');
+    }
+    store.set('tsw.restore_classic_ui_v1', true);
   }
   if (!ENGINES[cfg.engine]) cfg.engine = 'ddg';
   if (!ICONS[cfg.icon]) cfg.icon = 'default';
@@ -16992,6 +17108,7 @@ var STATUS_NOTICE = '';
   cfg.rain = !!cfg.rain;
   cfg.aboutBlankAuto = !!cfg.aboutBlankAuto;
   cfg.aboutBlankRedirect = !!cfg.aboutBlankRedirect;
+  cfg.numberpathCover = !!cfg.numberpathCover;
   cfg.cloakOnLoad = !!cfg.cloakOnLoad;
   cfg.cloakBlur = !!cfg.cloakBlur;
   cfg.cloakMute = cfg.cloakMute !== false;
@@ -17253,7 +17370,7 @@ var STATUS_NOTICE = '';
   }
 
   function apply() {
-    var c = ACCENTS[cfg.accent], root = document.documentElement.style;
+    var c = ACCENTS[cfg.accent] || ACCENTS.holiday, root = document.documentElement.style;
     root.setProperty('--blue', c);
     root.setProperty('--blue-dim', cfg.accent === 'holiday' ? '#7c2a32' : mix(c, '#000000', .45));
     root.setProperty('--blue-hi', cfg.accent === 'holiday' ? '#ebb173' : mix(c, '#ffffff', .25));
@@ -17262,12 +17379,14 @@ var STATUS_NOTICE = '';
     document.documentElement.setAttribute('data-theme', cfg.theme || 'dark');
     window.TSWSky = { stars: !!cfg.stars, shoot: !!cfg.shoot, bg: cfg.bg, season: cfg.season, solid: cfg.solid,
                       vsrc: cfg.vsrc, vbright: cfg.vbright, accent: c };
+    if (window.TSWKickSky) window.TSWKickSky();
     window.TSWSearch = function () { return ENGINES[cfg.engine]; };
     window.TSWClock = cfg.clock; if (window.TSWClockRefresh) window.TSWClockRefresh();
     var meta = currentDisguiseMeta();
     document.title = meta.title;
     $('fav').href = meta.icon;
     if (window.TSWVideoSync) window.TSWVideoSync();
+    if (window.TSWSetNumberPathCover) window.TSWSetNumberPathCover(!!cfg.numberpathCover);
     setRainSound(cfg.rain && !window.__tswCloakActive, cfg.rainVol);
     syncDynamicControls();
   }
@@ -17297,6 +17416,7 @@ var STATUS_NOTICE = '';
     if ($('set-rain-vol')) $('set-rain-vol').value = cfg.rainVol || 40;
     if ($('set-aboutblank-auto')) $('set-aboutblank-auto').checked = !!cfg.aboutBlankAuto;
     if ($('set-aboutblank-redirect')) $('set-aboutblank-redirect').checked = !!cfg.aboutBlankRedirect;
+    if ($('set-np-cover')) $('set-np-cover').checked = !!cfg.numberpathCover;
     try { window.dispatchEvent(new CustomEvent('tsw:cloakcfg')); } catch (e) {}
     if (isFramedSession()) {
       setAboutBlankStatus('Running inside an untraceable external cloak frame.', 'ok');
@@ -17378,6 +17498,9 @@ var STATUS_NOTICE = '';
   }
   if ($('set-aboutblank-redirect')) {
     $('set-aboutblank-redirect').addEventListener('change', function () { put('aboutBlankRedirect', this.checked); });
+  }
+  if ($('set-np-cover')) {
+    $('set-np-cover').addEventListener('change', function () { put('numberpathCover', this.checked); });
   }
 
   if (ov) {
@@ -18195,6 +18318,17 @@ var tswCurrentGnm = { id: '', title: 'G@mes', url: '', domain: 'gn-math', file: 
   function loadCatalog(force) {
     if (catalogLoading) return;
     if (catalogLoaded && !force) return;
+    if (!force && window.TSWReadCache) {
+      var cachedCatalog = window.TSWReadCache('tsw.gnm_catalog_v1', 3600000, true);
+      if (Array.isArray(cachedCatalog) && cachedCatalog.length) {
+        catalogLoaded = true;
+        allGnmItems = cachedCatalog;
+        buildSpotlightPool();
+        syncHeaderState();
+        applyFilter();
+        return;
+      }
+    }
     catalogLoading = true;
     var metaEl = $('gnmath-result-meta');
     var stateBox = $('gnmath-state-box');
@@ -18239,6 +18373,9 @@ var tswCurrentGnm = { id: '', title: 'G@mes', url: '', domain: 'gn-math', file: 
         catalogLoading = false;
         catalogLoaded = true;
         allGnmItems = items;
+        if (window.TSWWriteCache && items && items.length) {
+          window.TSWWriteCache('tsw.gnm_catalog_v1', items, true);
+        }
         buildSpotlightPool();
         syncHeaderState();
         applyFilter();
@@ -19089,21 +19226,21 @@ document.addEventListener('keydown', function (ev) {
 
   var DEFAULT_GENERIC_ICON = '<svg viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="5" fill="#1e293b"/><circle cx="12" cy="12" r="6.5" stroke="#38bdf8" stroke-width="1.5"/><path d="M5.5 12h13M12 5.5a9 9 0 0 1 2.8 6.5 9 9 0 0 1-2.8 6.5 9 9 0 0 1-2.8-6.5A9 9 0 0 1 12 5.5z" stroke="#38bdf8" stroke-width="1.2"/></svg>';
 
-  // Shortcut icons (reverted to original Google s2 / site favicons)
+  // Shortcut icons (reverted to original Google s2 / site favicons, lazy + empty alt to avoid redundant label text)
   var SHORTCUT_ICONS = {
-    'youtube': '<img src="https://www.google.com/s2/favicons?domain=youtube.com&sz=64" alt="YouTube">',
-    'tiktok': '<img src="https://www.google.com/s2/favicons?domain=tiktok.com&sz=64" alt="TikTok">',
-    'geforce now': '<img src="https://www.google.com/s2/favicons?domain=nvidia.com&sz=64" alt="GeForce NOW">',
-    'twitch': '<img src="https://www.google.com/s2/favicons?domain=twitch.tv&sz=64" alt="Twitch">',
-    'snapchat': '<img src="https://www.google.com/s2/favicons?domain=snapchat.com&sz=64" alt="Snapchat">',
-    'instagram': '<img src="https://www.google.com/s2/favicons?domain=instagram.com&sz=64" alt="Instagram">',
-    'discord': '<img src="https://www.google.com/s2/favicons?domain=discord.com&sz=64" alt="Discord">',
-    'roblox': '<img src="https://www.google.com/s2/favicons?domain=roblox.com&sz=64" alt="Roblox">',
-    'gta 5': '<img src="https://www.google.com/s2/favicons?domain=' + 'rockstar' + 'g' + 'ames.com&sz=64" alt="GTA 5">',
-    'gta v port': '<img src="https://www.google.com/s2/favicons?domain=' + 'rockstar' + 'g' + 'ames.com&sz=64" alt="GTA 5">',
-    'cork7': '<img src="https://cork7.com/favicon.ico" alt="Cork7" onerror="this.onerror=null;this.src=\'https://www.google.com/s2/favicons?domain=cork7.com&sz=64\'">',
-    'unlocked cork7': '<img src="https://cork7.com/favicon.ico" alt="Unlocked Cork7" onerror="this.onerror=null;this.src=\'https://www.google.com/s2/favicons?domain=cork7.com&sz=64\'">',
-    'movies': '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Movies"><rect x="2.5" y="5" width="19" height="14" rx="2.2" fill="#e8edf5"/><path d="M2.5 9h19M7 5l2.3 4m3.2-4 2.3 4m3.2-4 2.3 4" stroke="#26384c" stroke-width="1.35"/><path d="M10 11.7v5l4.5-2.5-4.5-2.5Z" fill="#26384c"/></svg>'
+    'youtube': '<img src="https://www.google.com/s2/favicons?domain=youtube.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'tiktok': '<img src="https://www.google.com/s2/favicons?domain=tiktok.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'geforce now': '<img src="https://www.google.com/s2/favicons?domain=nvidia.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'twitch': '<img src="https://www.google.com/s2/favicons?domain=twitch.tv&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'snapchat': '<img src="https://www.google.com/s2/favicons?domain=snapchat.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'instagram': '<img src="https://www.google.com/s2/favicons?domain=instagram.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'discord': '<img src="https://www.google.com/s2/favicons?domain=discord.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'roblox': '<img src="https://www.google.com/s2/favicons?domain=roblox.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'gta 5': '<img src="https://www.google.com/s2/favicons?domain=' + 'rockstar' + 'g' + 'ames.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'gta v port': '<img src="https://www.google.com/s2/favicons?domain=' + 'rockstar' + 'g' + 'ames.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'cork7': '<img src="https://www.google.com/s2/favicons?domain=cork7.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'unlocked cork7': '<img src="https://www.google.com/s2/favicons?domain=cork7.com&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">',
+    'movies': '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.2" fill="#e8edf5"/><path d="M2.5 9h19M7 5l2.3 4m3.2-4 2.3 4m3.2-4 2.3 4" stroke="#26384c" stroke-width="1.35"/><path d="M10 11.7v5l4.5-2.5-4.5-2.5Z" fill="#26384c"/></svg>'
   };
 
   function renderShortcuts(list) {
@@ -19179,7 +19316,7 @@ document.addEventListener('keydown', function (ev) {
         } else if (item.url && (item.url.startsWith('http://') || item.url.startsWith('https://'))) {
           try {
             var domainHost = new URL(item.url).hostname;
-            iconHtml = '<img src="https://www.google.com/s2/favicons?domain=' + encodeURIComponent(domainHost) + '&sz=64" alt="' + escapeHtml(item.name) + '">';
+            iconHtml = '<img src="https://www.google.com/s2/favicons?domain=' + encodeURIComponent(domainHost) + '&sz=64" alt="" width="28" height="28" loading="lazy" decoding="async">';
           } catch (e) {
             iconHtml = DEFAULT_GENERIC_ICON;
           }
@@ -19314,17 +19451,19 @@ document.addEventListener('keydown', function (ev) {
     }
     if (!authToken) {
       var localGuest = readGuestLocalProfiles();
-      if (localGuest) {
-        applyLoadedProfiles(localGuest);
-        return Promise.resolve();
+      if (!localGuest || !localGuest.length) {
+        localGuest = [{
+          id: 'guest_default',
+          name: 'Guest',
+          themeColor: '#5aa2ff',
+          bio: '',
+          isDefault: true,
+          preferences: '{}'
+        }];
+        saveGuestLocalProfiles(localGuest);
       }
-      if (!forceRefresh && window.TSWReadCache) {
-        var cachedGuest = window.TSWReadCache(guestProfileCacheKey, 180000, false);
-        if (Array.isArray(cachedGuest) && cachedGuest.length) {
-          applyLoadedProfiles(cachedGuest);
-          return Promise.resolve();
-        }
-      }
+      applyLoadedProfiles(localGuest);
+      return Promise.resolve();
     }
     return api('/api/profiles').then(function (data) {
       if (data && data.success && Array.isArray(data.profiles)) {
@@ -21354,7 +21493,16 @@ document.addEventListener('keydown', function (ev) {
 
   var aiModelsLastLoaded = 0;
   function loadAiModels() {
-    if (Date.now() - aiModelsLastLoaded < 60000) return;
+    if (Date.now() - aiModelsLastLoaded < 300000) return;
+    if (window.TSWReadCache) {
+      var cachedProviders = window.TSWReadCache('tsw.ai_models_v1', 900000, true);
+      if (Array.isArray(cachedProviders) && cachedProviders.length) {
+        aiModelsLastLoaded = Date.now();
+        aiCatalog = cachedProviders;
+        renderAiSwitcher();
+        return;
+      }
+    }
     if (window.TSWIsRateLimited && window.TSWIsRateLimited()) return;
     fetch('/api/ai/models', { cache: 'default' })
       .then(function (r) {
@@ -21365,6 +21513,7 @@ document.addEventListener('keydown', function (ev) {
         if (data && data.success && Array.isArray(data.providers) && data.providers.length) {
           aiModelsLastLoaded = Date.now();
           aiCatalog = data.providers;
+          if (window.TSWWriteCache) window.TSWWriteCache('tsw.ai_models_v1', data.providers, true);
           renderAiSwitcher();
         }
       })
@@ -22234,13 +22383,13 @@ document.addEventListener('keydown', function (ev) {
     else if (code <= 77 || (code >= 85 && code <= 86)) { desc = 'Snow'; icon = '❄️'; }
     else if (code >= 95) { desc = 'Storms'; icon = '⛈️'; }
     el.innerHTML = '<span style="font-size:1rem;flex:none;">' + icon + '</span> <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + temp + '°F · ' + desc + (label ? ' (' + label + ')' : '') + '</span>';
-    el.style.display = 'inline-flex';
+    el.classList.add('is-ready');
     return true;
   }
 
   function fetchWeatherForCoords(lat, lon, label) {
     if (!el) return;
-    var cachedWeather = window.TSWReadCache ? window.TSWReadCache('tsw.weather_cache', 10 * 60 * 1000, true) : null;
+    var cachedWeather = window.TSWReadCache ? window.TSWReadCache('tsw.weather_cache', 30 * 60 * 1000, true) : null;
     if (cachedWeather && cachedWeather.data && paintWeatherPayload(cachedWeather.data, cachedWeather.label || label)) {
       return;
     }
@@ -22255,8 +22404,11 @@ document.addEventListener('keydown', function (ev) {
       });
   }
 
+  var geoLoaded = false;
   function loadGeoAndWeather() {
-    var cachedGeo = window.TSWReadCache ? window.TSWReadCache('tsw.geo_cache', 30 * 60 * 1000, true) : null;
+    if (geoLoaded) return;
+    geoLoaded = true;
+    var cachedGeo = window.TSWReadCache ? window.TSWReadCache('tsw.geo_cache', 6 * 60 * 60 * 1000, true) : null;
     if (cachedGeo && cachedGeo.success && typeof cachedGeo.latitude === 'number' && typeof cachedGeo.longitude === 'number') {
       window.TSWUserGeo = cachedGeo;
       if (window.TSWClockRefresh) window.TSWClockRefresh();
@@ -22264,6 +22416,7 @@ document.addEventListener('keydown', function (ev) {
       return;
     }
     if (window.TSWIsRateLimited && window.TSWIsRateLimited()) return;
+    if (window.TSWCrossTabLease && !window.TSWCrossTabLease('tsw.geo_lease', 60000)) return;
     fetch('/api/geo')
       .then(function (r) {
         if (r.status === 429 && window.TSWTriggerRateBackoff) {
@@ -22293,21 +22446,35 @@ document.addEventListener('keydown', function (ev) {
           }, function () {
             if (el) {
               el.textContent = 'Weather unavailable — location access is off';
-              el.style.display = 'inline-flex';
+              el.classList.add('is-ready');
             }
           }, { timeout: 7000, maximumAge: 300000 });
         } else if (el) {
           el.textContent = 'Weather unavailable for this location';
-          el.style.display = 'inline-flex';
+          el.classList.add('is-ready');
         }
       });
   }
 
-  if (window.TSWScheduleBootWork) {
-    window.TSWScheduleBootWork(loadGeoAndWeather, 350);
-  } else {
-    loadGeoAndWeather();
-  }
+  // Paint local timezone immediately; lazy-load /api/geo only on first user interaction or after idle if cache exists
+  (function initLazyGeo() {
+    var cachedGeo = window.TSWReadCache ? window.TSWReadCache('tsw.geo_cache', 6 * 60 * 60 * 1000, true) : null;
+    if (cachedGeo && cachedGeo.success) {
+      loadGeoAndWeather();
+      return;
+    }
+    try {
+      window.TSWUserGeo = { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' };
+      if (window.TSWClockRefresh) window.TSWClockRefresh();
+    } catch (e) {}
+    function triggerLazyGeo() {
+      removeEventListener('pointerdown', triggerLazyGeo);
+      removeEventListener('keydown', triggerLazyGeo);
+      loadGeoAndWeather();
+    }
+    addEventListener('pointerdown', triggerLazyGeo, { once: true, passive: true });
+    addEventListener('keydown', triggerLazyGeo, { once: true });
+  })();
 })();
 
 /* ===================== First-Visit Site Notice & Terms Agreement ===================== */
@@ -27145,8 +27312,13 @@ document.addEventListener('keydown', function (ev) {
     }
   }
 
+  var chatWsConsecutiveFailures = 0;
+
   function connectChatWs(force) {
     if (typeof WebSocket !== 'function') return;
+    if (window.TSWIsRateLimited && window.TSWIsRateLimited()) return;
+    if (force) chatWsConsecutiveFailures = 0;
+    if (!force && chatWsConsecutiveFailures >= 3) return;
     if (!force && !shouldKeepWsConnected()) return;
     if (chatWs && (chatWs.readyState === 0 || chatWs.readyState === 1)) return;
     clearTimeout(chatWsReconnectTimer);
@@ -27154,9 +27326,12 @@ document.addEventListener('keydown', function (ev) {
     try {
       var wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
       var ws = new WebSocket(wsProto + location.host + '/api/ws');
+      var openedOnce = false;
       chatWs = ws;
       ws.addEventListener('open', function () {
         if (chatWs !== ws) return;
+        openedOnce = true;
+        chatWsConsecutiveFailures = 0;
         chatWsBackoff = 1200;
         sendWsAuth();
         clearInterval(chatWsPingTimer);
@@ -27179,9 +27354,12 @@ document.addEventListener('keydown', function (ev) {
         clearInterval(chatWsPingTimer);
         chatWsPingTimer = null;
         refreshPollCadence();
+        if (!openedOnce) chatWsConsecutiveFailures += 1;
+        if (chatWsConsecutiveFailures >= 3) return;
+        if (window.TSWIsRateLimited && window.TSWIsRateLimited()) return;
         if (shouldKeepWsConnected()) {
           var delay = chatWsBackoff;
-          chatWsBackoff = Math.min(15000, Math.round(chatWsBackoff * 1.6));
+          chatWsBackoff = Math.min(30000, Math.round(chatWsBackoff * 1.8));
           clearTimeout(chatWsReconnectTimer);
           chatWsReconnectTimer = setTimeout(function () {
             connectChatWs(false);
@@ -27823,11 +28001,11 @@ document.addEventListener('keydown', function (ev) {
 
     var now = Date.now();
     var wsLive = !!(window.TSWChatSocket && window.TSWChatSocket.isOpen && window.TSWChatSocket.isOpen());
-    if (wsLive && now - lastPulseAt < 120000) return;
-    if (fromVisibility && now - lastPulseAt < 45000) return;
+    if (wsLive && now - lastPulseAt < 300000) return;
+    if (fromVisibility && now - lastPulseAt < 90000) return;
 
     // Cross-tab lease so multiple open tabs share pulse results instead of multiplying requests
-    if (window.TSWCrossTabLease && !window.TSWCrossTabLease('tsw.lease.pulse', wsLive ? 115000 : 55000)) {
+    if (window.TSWCrossTabLease && !window.TSWCrossTabLease('tsw.lease.pulse', wsLive ? 290000 : 120000)) {
       applyCachedPulseSummary();
       return;
     }
@@ -27877,11 +28055,11 @@ document.addEventListener('keydown', function (ev) {
 
   applyCachedPulseSummary();
   if (window.TSWScheduleBootWork) {
-    window.TSWScheduleBootWork(function () { heartbeatAndCheckAlerts(false); }, 2500);
+    window.TSWScheduleBootWork(function () { heartbeatAndCheckAlerts(false); }, 12000);
   } else {
-    setTimeout(function () { heartbeatAndCheckAlerts(false); }, 2500);
+    setTimeout(function () { heartbeatAndCheckAlerts(false); }, 12000);
   }
-  window.setInterval(function () { heartbeatAndCheckAlerts(false); }, 60000);
+  window.setInterval(function () { heartbeatAndCheckAlerts(false); }, 180000);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) heartbeatAndCheckAlerts(true);
   });
