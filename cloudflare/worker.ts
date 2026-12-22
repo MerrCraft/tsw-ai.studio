@@ -51,6 +51,10 @@ function applyAssetHeaders(headers: Headers, pathname: string): void {
   if (pathname === "/app/worker.js") {
     headers.set("Service-Worker-Allowed", "/");
     headers.set("Cache-Control", "public, max-age=300, s-maxage=3600");
+  } else if (pathname === "/app/single-loader.js") {
+    headers.set("Access-Control-Allow-Origin", "*");
+    headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+    headers.set("Cache-Control", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400");
   } else if (isImmutableProxyAsset(pathname)) {
     headers.set("Cache-Control", "public, max-age=604800, s-maxage=604800, immutable");
   } else if (pathname === "/" || pathname.endsWith(".html")) {
@@ -169,6 +173,21 @@ export default {
 
     if (isOriginDynamicPath(pathname)) {
       return proxyToOrigin(request, url, env, ctx);
+    }
+
+    if (pathname === "/download/tsw-v2.html" && env.ASSETS) {
+      const dlReq = new Request(new URL("/tsw-v2.html", url.origin).toString(), request);
+      const assetRes = await env.ASSETS.fetch(dlReq);
+      if (assetRes.status !== 404) {
+        const headers = new Headers(assetRes.headers);
+        applyAssetHeaders(headers, "/tsw-v2.html");
+        headers.set("Content-Disposition", 'attachment; filename="tsw-v2.html"');
+        return new Response(assetRes.body, {
+          status: assetRes.status,
+          statusText: assetRes.statusText,
+          headers,
+        });
+      }
     }
 
     // Serve all public files AND proxy JS/WASM bundles (/lib/core/*, /files/*) directly from Cloudflare Static Assets.

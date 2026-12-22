@@ -8017,6 +8017,10 @@ html.reduced-motion .overlay:not([hidden]) .panel {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
           <span>Browsing</span>
         </button>
+        <button type="button" data-settings-target="settings-proxy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+          <span>Proxy</span>
+        </button>
         <button type="button" data-settings-target="settings-cloaking">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
           <span>Cloaking</span>
@@ -8055,6 +8059,95 @@ html.reduced-motion .overlay:not([hidden]) .panel {
               </div>
               <div class="setting-control">
                 <select id="set-engine"><option value="ddg">DuckDuckGo</option><option value="google">Google</option><option value="bing">Bing</option><option value="brave">Brave</option><option value="startpage">Startpage</option><option disabled>Tor (coming soon)</option></select>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="settings-section" data-section="settings-proxy">
+          <div class="settings-section-head">
+            <h3 class="settings-group" id="settings-proxy">Proxy &amp; Transport</h3>
+          </div>
+          <div class="setting-list">
+            <div class="setting-row" data-search="proxy transport engine libcurl curl wisp bare epoxy wasm relay">
+              <div class="setting-info">
+                <label class="setting-label" for="set-proxy-transport">Transport engine</label>
+                <p class="setting-hint">Switch between Libcurl over Wisp (end-to-end TLS) or Bare HTTP Relay (no WASM or WebSocket needed).</p>
+              </div>
+              <div class="setting-control">
+                <select id="set-proxy-transport">
+                  <option value="auto">Auto (Libcurl &rarr; Bare)</option>
+                  <option value="libcurl-stream">Libcurl (Streaming WASM &middot; Wisp)</option>
+                  <option value="libcurl-bundled">Libcurl (Bundled &middot; Wisp)</option>
+                  <option value="bare">Bare (Server HTTP Relay)</option>
+                </select>
+              </div>
+            </div>
+            <div class="setting-row" data-search="wisp server websocket relay endpoint cloudrun custom wss">
+              <div class="setting-info">
+                <label class="setting-label" for="set-proxy-wisp-mode">Wisp server</label>
+                <p class="setting-hint">Choose the WebSocket Wisp server used by Libcurl (and WebSockets in Bare mode).</p>
+              </div>
+              <div class="setting-control">
+                <select id="set-proxy-wisp-mode">
+                  <option value="builtin">Built-in Server (Default)</option>
+                  <option value="cloudrun">Cloud Run Direct (tsw-v2.cloud.run)</option>
+                  <option value="custom">Custom Wisp URL</option>
+                </select>
+              </div>
+            </div>
+            <div class="setting-row" id="proxy-wisp-custom-wrap" style="display:none" data-search="custom wisp url wss websocket server address">
+              <div class="setting-info">
+                <label class="setting-label" for="set-proxy-wisp-custom">Custom Wisp URL</label>
+                <p class="setting-hint">Enter a wss:// Wisp endpoint, e.g. wss://your-server.example/wisp/</p>
+              </div>
+              <div class="setting-control">
+                <input id="set-proxy-wisp-custom" type="text" placeholder="wss://example.com/wisp/" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <div class="setting-row" data-search="proxy url encoding codec xor base64 plain path">
+              <div class="setting-info">
+                <label class="setting-label" for="set-proxy-codec">URL encoding</label>
+                <p class="setting-hint">Controls how proxied URLs are encoded in the frame path.</p>
+              </div>
+              <div class="setting-control">
+                <select id="set-proxy-codec">
+                  <option value="plain">Standard (Plain)</option>
+                  <option value="xor">XOR (Encoded path)</option>
+                  <option value="base64">Base64 (URL-Safe)</option>
+                </select>
+              </div>
+            </div>
+            <div class="setting-row" data-search="proxy connection pool speed performance memory chromebook mobile">
+              <div class="setting-info">
+                <label class="setting-label" for="set-proxy-connections">Connection pool</label>
+                <p class="setting-hint">Lower limits save RAM on Chromebooks and phones; higher limits speed up heavy pages.</p>
+              </div>
+              <div class="setting-control">
+                <select id="set-proxy-connections">
+                  <option value="balanced">Balanced (80 / 32 / 6)</option>
+                  <option value="high">High Performance (120 / 48 / 10)</option>
+                  <option value="low">Low Memory (32 / 16 / 4)</option>
+                </select>
+              </div>
+            </div>
+            <div class="setting-row" data-search="proxy auto retry reconnect error 52 reset https upgrade">
+              <div class="setting-info">
+                <label class="setting-label" for="set-proxy-autoretry">Auto-retry dropped connections</label>
+                <p class="setting-hint">Automatically resets Libcurl sessions on transient errors (e.g. error 52) and upgrades HTTP to HTTPS.</p>
+              </div>
+              <div class="setting-control">
+                <input type="checkbox" class="tsw-switch" id="set-proxy-autoretry" role="switch">
+              </div>
+            </div>
+            <div class="setting-row setting-row-stack" data-search="proxy test connection ping restart apply transport wisp">
+              <div class="setting-info">
+                <span class="setting-label">Proxy engine control</span>
+                <p class="settings-inline-status" id="set-proxy-status" role="status" aria-live="polite"></p>
+              </div>
+              <div class="setting-control cloak-actions-row">
+                <button type="button" class="settings-primary-btn" id="set-proxy-apply">Apply &amp; restart proxy</button>
+                <button type="button" class="settings-btn" id="set-proxy-test">Test connection</button>
               </div>
             </div>
           </div>
@@ -16763,7 +16856,10 @@ var STATUS_NOTICE = '';
         }, waitMs || 8000);
         try {
           var protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-          ws = new WebSocket(protocol + '//' + location.host + '/app/stream/');
+          var wispTarget = (window.TSWEngine && typeof window.TSWEngine.getWispUrl === 'function')
+            ? window.TSWEngine.getWispUrl()
+            : (protocol + '//' + location.host + '/app/stream/');
+          ws = new WebSocket(wispTarget);
           ws.onopen = function () { done(true); };
           ws.onerror = function () { done(false); };
           ws.onclose = function () { done(false); };
@@ -16951,7 +17047,9 @@ var STATUS_NOTICE = '';
   function streamPing() {
     return new Promise(function (resolve) {
       var t0 = performance.now(), done = false, ws;
-      var url = (location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/app/stream/';
+      var url = (window.TSWEngine && typeof window.TSWEngine.getWispUrl === 'function')
+        ? window.TSWEngine.getWispUrl()
+        : ((location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/app/stream/');
       try { ws = new WebSocket(url); } catch (e) { return resolve(null); }
       var to = setTimeout(function () { if (!done) { done = true; try { ws.close(); } catch (e) {} resolve(null); } }, 8000);
       ws.onopen = function () { if (done) return; done = true; clearTimeout(to); var ms = performance.now() - t0; try { ws.close(); } catch (e) {} resolve(ms); };
@@ -17081,7 +17179,8 @@ var STATUS_NOTICE = '';
   var D = { engine: 'ddg', stars: true, shoot: false, saucer: false, title: '', icon: 'default', disguise: 'none', bg: 'stars', season: 'snow', solid: '#0a0f1c',
             vsrc: 'site', vbright: 60, accent: 'holiday', clock: '12', panel: 'standard', theme: 'dark', rain: false, rainVol: 40, reducedMotion: false, panicKey: '', panicUrl: '',
             aboutBlankAuto: false, aboutBlankRedirect: false, numberpathCover: false,
-            cloakPreset: 'calculator', cloakKey: '`', cloakOnLoad: false, cloakBlur: false, cloakMute: true, cloakPin: '2026' };
+            cloakPreset: 'calculator', cloakKey: '`', cloakOnLoad: false, cloakBlur: false, cloakMute: true, cloakPin: '2026',
+            proxyTransport: 'auto', proxyWispMode: 'builtin', proxyWispCustom: '', proxyCodec: 'plain', proxyConnections: 'balanced', proxyAutoRetry: true };
   var cfg = {};
   Object.keys(D).forEach(function (k) { cfg[k] = store.get('tsw.' + k, D[k]); });
   /* Restore original classic holiday look for any browser that previously ran the temporary modern migration. */
@@ -17105,6 +17204,12 @@ var STATUS_NOTICE = '';
   if (['calculator', 'docs', 'classroom', 'offline'].indexOf(cfg.cloakPreset) < 0) cfg.cloakPreset = 'calculator';
   if (typeof cfg.cloakKey !== 'string') cfg.cloakKey = '`';
   if (typeof cfg.cloakPin !== 'string' || !/^\d{3,8}$/.test(cfg.cloakPin)) cfg.cloakPin = '2026';
+  if (['auto', 'libcurl-stream', 'libcurl-bundled', 'bare'].indexOf(cfg.proxyTransport) < 0) cfg.proxyTransport = 'auto';
+  if (['builtin', 'cloudrun', 'custom'].indexOf(cfg.proxyWispMode) < 0) cfg.proxyWispMode = 'builtin';
+  if (typeof cfg.proxyWispCustom !== 'string') cfg.proxyWispCustom = '';
+  if (['plain', 'xor', 'base64'].indexOf(cfg.proxyCodec) < 0) cfg.proxyCodec = 'plain';
+  if (['balanced', 'high', 'low'].indexOf(cfg.proxyConnections) < 0) cfg.proxyConnections = 'balanced';
+  cfg.proxyAutoRetry = cfg.proxyAutoRetry !== false;
   cfg.rain = !!cfg.rain;
   cfg.aboutBlankAuto = !!cfg.aboutBlankAuto;
   cfg.aboutBlankRedirect = !!cfg.aboutBlankRedirect;
@@ -17255,17 +17360,28 @@ var STATUS_NOTICE = '';
   function downloadThinHtmlCloaker() {
     var meta = currentDisguiseMeta();
     var slug = (meta.title || 'study-portal').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'study-portal';
-    var html = buildThinShellHtml(meta);
-    var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url;
-    a.download = slug + '-cloak.html';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 1500);
-    setAboutBlankStatus('Downloaded thin loader (' + slug + '-cloak.html). Open it or upload it anywhere.', 'ok');
+    var fileName = slug + '-cloak.html';
+    var triggerSave = function (html) {
+      var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) {} }, 1500);
+      setAboutBlankStatus('Downloaded single-file loader (' + fileName + '). Open it or upload it anywhere.', 'ok');
+    };
+    fetch('/tsw-v2.html', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.text() : Promise.reject(); })
+      .then(function (html) {
+        if (!html || html.indexOf('<!DOCTYPE html>') === -1) throw new Error('bad');
+        triggerSave(html);
+      })
+      .catch(function () {
+        triggerSave(buildThinShellHtml(meta));
+      });
   }
 
   /* Procedural Ambient Rain Audio Generator (Web Audio API, Zero dependencies) */
@@ -17417,6 +17533,18 @@ var STATUS_NOTICE = '';
     if ($('set-aboutblank-auto')) $('set-aboutblank-auto').checked = !!cfg.aboutBlankAuto;
     if ($('set-aboutblank-redirect')) $('set-aboutblank-redirect').checked = !!cfg.aboutBlankRedirect;
     if ($('set-np-cover')) $('set-np-cover').checked = !!cfg.numberpathCover;
+    if ($('set-proxy-transport')) $('set-proxy-transport').value = cfg.proxyTransport || 'auto';
+    if ($('set-proxy-wisp-mode')) $('set-proxy-wisp-mode').value = cfg.proxyWispMode || 'builtin';
+    if ($('set-proxy-wisp-custom')) $('set-proxy-wisp-custom').value = cfg.proxyWispCustom || '';
+    if ($('set-proxy-codec')) $('set-proxy-codec').value = cfg.proxyCodec || 'plain';
+    if ($('set-proxy-connections')) $('set-proxy-connections').value = cfg.proxyConnections || 'balanced';
+    if ($('set-proxy-autoretry')) $('set-proxy-autoretry').checked = cfg.proxyAutoRetry !== false;
+    var wispWrap = $('proxy-wisp-custom-wrap');
+    if (wispWrap) wispWrap.style.display = cfg.proxyWispMode === 'custom' ? '' : 'none';
+    if (window.TSWEngine && typeof window.TSWEngine.getConfig === 'function') {
+      var liveProxy = window.TSWEngine.getConfig();
+      setProxyStatus('Active: ' + (liveProxy.activeTransportLabel || 'Auto') + ' · Codec: ' + liveProxy.codec.toUpperCase(), 'ok');
+    }
     try { window.dispatchEvent(new CustomEvent('tsw:cloakcfg')); } catch (e) {}
     if (isFramedSession()) {
       setAboutBlankStatus('Running inside an untraceable external cloak frame.', 'ok');
@@ -17431,6 +17559,15 @@ var STATUS_NOTICE = '';
     var rWrap = $('rain-vol-wrap');
     if (rWrap) rWrap.style.display = cfg.rain ? '' : 'none';
     syncDynamicControls();
+  }
+
+  function setProxyStatus(msg, tone) {
+    var el = $('set-proxy-status');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('is-ok', 'is-warn');
+    if (tone === 'ok') el.classList.add('is-ok');
+    else if (tone === 'warn') el.classList.add('is-warn');
   }
 
   var panicRecording = false;
@@ -17530,6 +17667,108 @@ var STATUS_NOTICE = '';
   }
 
   $('set-engine').addEventListener('change', function () { put('engine', this.value); });
+  if ($('set-proxy-transport')) {
+    $('set-proxy-transport').addEventListener('change', function () {
+      put('proxyTransport', this.value);
+      setProxyStatus('Saved — click Apply & restart proxy to switch transport.', '');
+    });
+  }
+  if ($('set-proxy-wisp-mode')) {
+    $('set-proxy-wisp-mode').addEventListener('change', function () {
+      var wispWrap = $('proxy-wisp-custom-wrap');
+      if (wispWrap) wispWrap.style.display = this.value === 'custom' ? '' : 'none';
+      put('proxyWispMode', this.value);
+      setProxyStatus('Saved — click Apply & restart proxy to connect to the selected Wisp server.', '');
+    });
+  }
+  if ($('set-proxy-wisp-custom')) {
+    $('set-proxy-wisp-custom').addEventListener('change', function () {
+      var raw = this.value.trim();
+      var normalized = raw;
+      if (raw && window.TSWEngine && typeof window.TSWEngine.normalizeWispUrl === 'function') {
+        normalized = window.TSWEngine.normalizeWispUrl(raw);
+      }
+      if (raw && !normalized) {
+        setProxyStatus('Invalid Wisp URL. Use a wss:// address like wss://example.com/wisp/', 'warn');
+        return;
+      }
+      this.value = normalized;
+      put('proxyWispCustom', normalized);
+      setProxyStatus('Saved custom Wisp URL — click Test connection or Apply & restart proxy.', '');
+    });
+  }
+  if ($('set-proxy-codec')) {
+    $('set-proxy-codec').addEventListener('change', function () {
+      put('proxyCodec', this.value);
+      setProxyStatus('Saved — click Apply & restart proxy to switch URL encoding.', '');
+    });
+  }
+  if ($('set-proxy-connections')) {
+    $('set-proxy-connections').addEventListener('change', function () {
+      put('proxyConnections', this.value);
+      setProxyStatus('Saved — click Apply & restart proxy to apply connection pool limits.', '');
+    });
+  }
+  if ($('set-proxy-autoretry')) {
+    $('set-proxy-autoretry').addEventListener('change', function () {
+      put('proxyAutoRetry', this.checked);
+      setProxyStatus('Saved — click Apply & restart proxy to apply retry setting.', '');
+    });
+  }
+  if ($('set-proxy-test')) {
+    $('set-proxy-test').addEventListener('click', function () {
+      var btn = this;
+      if (!window.TSWEngine || typeof window.TSWEngine.testConnection !== 'function') {
+        setProxyStatus('Proxy engine script not loaded yet.', 'warn');
+        return;
+      }
+      btn.disabled = true;
+      setProxyStatus('Testing connection...', '');
+      window.TSWEngine.testConnection({
+        transport: $('set-proxy-transport') ? $('set-proxy-transport').value : cfg.proxyTransport,
+        wispMode: $('set-proxy-wisp-mode') ? $('set-proxy-wisp-mode').value : cfg.proxyWispMode,
+        wispCustom: $('set-proxy-wisp-custom') ? $('set-proxy-wisp-custom').value : cfg.proxyWispCustom
+      }).then(function (res) {
+        btn.disabled = false;
+        if (res && res.ok) {
+          setProxyStatus('Connected in ' + res.ms + ' ms (' + res.label + ')', 'ok');
+        } else {
+          setProxyStatus('Connection failed: ' + ((res && res.error) || 'Unreachable'), 'warn');
+        }
+      }, function () {
+        btn.disabled = false;
+        setProxyStatus('Connection test failed.', 'warn');
+      });
+    });
+  }
+  if ($('set-proxy-apply')) {
+    $('set-proxy-apply').addEventListener('click', function () {
+      var btn = this;
+      if (!window.TSWEngine || typeof window.TSWEngine.reconfigure !== 'function') {
+        setProxyStatus('Proxy engine script not loaded yet.', 'warn');
+        return;
+      }
+      if ($('set-proxy-wisp-mode') && $('set-proxy-wisp-mode').value === 'custom' && $('set-proxy-wisp-custom')) {
+        var norm = window.TSWEngine.normalizeWispUrl($('set-proxy-wisp-custom').value);
+        if (!norm) {
+          setProxyStatus('Enter a valid wss:// custom Wisp URL before applying.', 'warn');
+          return;
+        }
+        $('set-proxy-wisp-custom').value = norm;
+        put('proxyWispCustom', norm);
+      }
+      btn.disabled = true;
+      setProxyStatus('Restarting proxy engine with new settings...', '');
+      window.TSWEngine.reconfigure().then(function () {
+        btn.disabled = false;
+        var live = window.TSWEngine.getConfig();
+        setProxyStatus('Ready · ' + (live.activeTransportLabel || live.transport) + ' · Codec: ' + live.codec.toUpperCase(), 'ok');
+      }, function (err) {
+        btn.disabled = false;
+        setProxyStatus('Restart failed: ' + (err && err.message ? err.message : 'Check transport or Wisp URL'), 'warn');
+      });
+    });
+  }
   if ($('set-reduced-motion')) {
     $('set-reduced-motion').addEventListener('change', function () { put('reducedMotion', this.checked); });
   }
@@ -17600,6 +17839,9 @@ var STATUS_NOTICE = '';
   $('set-reset').addEventListener('click', function () {
     Object.keys(D).forEach(function (k) { store.del('tsw.' + k); cfg[k] = D[k]; });
     fill(); apply(); window.TSWVideo.reset(); syncCloudSettings();
+    if (window.TSWEngine && typeof window.TSWEngine.reconfigure === 'function') {
+      window.TSWEngine.reconfigure().catch(function () {});
+    }
   });
   $('cog').addEventListener('click', function () {
     fill();

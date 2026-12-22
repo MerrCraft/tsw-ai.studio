@@ -1,0 +1,26 @@
+{
+  "title": "NumberPath | Math and Language Arts Tutoring",
+  "mirrors": [
+    "https://tsw-ai-studio.alexc-dalbey.workers.dev",
+    "https://tsw-v2.cloud.run"
+  ],
+  "loaderPath": "/app/single-loader.js",
+  "timeoutMs": 8000,
+  "decoy": {
+    "intro": "NumberPath helps students master algebra, calculus, geometry, and trigonometry alongside essay writing, grammar, and literary analysis for AP and K-12 exams.",
+    "sections": [
+      {
+        "heading": "Mathematics",
+        "body": "We cover algebra, calculus, derivatives, integrals, quadratic equations, probability, and statistics including the Pythagorean theorem and trigonometry."
+      },
+      {
+        "heading": "Science",
+        "body": "Sessions cover biology, chemistry, and physics through hypothesis, experiment, photosynthesis, and thermodynamics."
+      },
+      {
+        "heading": "English and Writing",
+        "body": "Tutors help with essay, thesis, grammar, syntax, rhetoric, symbolism, and irony across persuasive and narrative writing."
+      }
+    ]
+  }
+}

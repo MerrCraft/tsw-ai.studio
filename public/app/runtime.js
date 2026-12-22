@@ -2,7 +2,8 @@
 
 /*
  * TSW browser engine bridge.
- * Keeps the existing window.TSWEngine interface used by the TSW UI.
+ * Supports configurable transport backends (Auto, Libcurl Streaming, Libcurl Bundled, Bare HTTP Relay),
+ * configurable Wisp server endpoints, URL codecs (Plain, XOR, Base64), connection pool presets, and auto-retry.
  */
 (function () {
 	var controller = null;
@@ -11,9 +12,156 @@
 	var keepaliveTimer = null;
 	var cachedTransport = null;
 	var inFlightTransport = null;
+	var activeTransportLabel = "Auto";
 	var libcurlGeneration = 0;
 
 	var WORKER_SCRIPT_RE = /\/app\/worker\.js(?:\?|$)/i;
+	var CLOUDRUN_WISP_URL = "wss://tsw-v2.cloud.run/app/stream/";
+
+	var CONNECTION_PRESETS = {
+		balanced: [80, 32, 6],
+		high: [120, 48, 10],
+		low: [32, 16, 4]
+	};
+
+	function readStoreValue(key, fallback) {
+		try {
+			var raw = localStorage.getItem("tsw." + key);
+			if (raw === null) return fallback;
+			return JSON.parse(raw);
+		} catch (e) {
+			return fallback;
+		}
+	}
+
+	function normalizeWispUrl(raw) {
+		var val = String(raw || "").trim();
+		if (!val) return "";
+		if (/^https?:\/\//i.test(val)) {
+			val = val.replace(/^http/i, "ws");
+		} else if (!/^wss?:\/\//i.test(val)) {
+			val = "wss://" + val;
+		}
+		try {
+			var parsed = new URL(val);
+			if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return "";
+			if (!parsed.pathname || parsed.pathname === "/") parsed.pathname = "/wisp/";
+			if (!parsed.pathname.endsWith("/")) parsed.pathname += "/";
+			return parsed.href;
+		} catch (e) {
+			return "";
+		}
+	}
+
+	function defaultBuiltinWispUrl() {
+		var scheme = location.protocol === "https:" ? "wss:" : "ws:";
+		return scheme + "//" + location.host + "/app/stream/";
+	}
+
+	function readProxyConfig() {
+		var transport = readStoreValue("proxyTransport", "auto");
+		if (["auto", "libcurl-stream", "libcurl-bundled", "bare"].indexOf(transport) < 0) {
+			transport = "auto";
+		}
+		var wispMode = readStoreValue("proxyWispMode", "builtin");
+		if (["builtin", "cloudrun", "custom"].indexOf(wispMode) < 0) {
+			wispMode = "builtin";
+		}
+		var wispCustom = normalizeWispUrl(readStoreValue("proxyWispCustom", ""));
+		var codec = readStoreValue("proxyCodec", "plain");
+		if (["plain", "xor", "base64"].indexOf(codec) < 0) {
+			codec = "plain";
+		}
+		var connPreset = readStoreValue("proxyConnections", "balanced");
+		if (!CONNECTION_PRESETS[connPreset]) {
+			connPreset = "balanced";
+		}
+		var autoRetry = readStoreValue("proxyAutoRetry", true);
+		autoRetry = autoRetry !== false;
+
+		var wispUrl = defaultBuiltinWispUrl();
+		if (wispMode === "cloudrun") {
+			wispUrl = CLOUDRUN_WISP_URL;
+		} else if (wispMode === "custom" && wispCustom) {
+			wispUrl = wispCustom;
+		}
+
+		return {
+			transport: transport,
+			wispMode: wispMode,
+			wispCustom: wispCustom,
+			wispUrl: wispUrl,
+			codec: codec,
+			connectionsKey: connPreset,
+			connections: CONNECTION_PRESETS[connPreset].slice(),
+			autoRetry: autoRetry
+		};
+	}
+
+	function buildCodec(name) {
+		if (name === "xor") {
+			return {
+				encode: function (e) {
+					if (!e) return e;
+					var b = new TextEncoder().encode(String(e));
+					var k = [91, 47, 118, 23, 165, 78, 211, 54];
+					var out = "";
+					for (var i = 0; i < b.length; i++) {
+						out += String.fromCharCode((b[i] ^ k[i & 7] ^ ((i * 13) & 255)) & 255);
+					}
+					return btoa(out).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+				},
+				decode: function (e) {
+					if (!e) return e;
+					try {
+						var s = String(e).replace(/-/g, "+").replace(/_/g, "/");
+						while (s.length & 3) s += "=";
+						var raw = atob(s);
+						var k = [91, 47, 118, 23, 165, 78, 211, 54];
+						var b = new Uint8Array(raw.length);
+						for (var i = 0; i < raw.length; i++) {
+							b[i] = (raw.charCodeAt(i) ^ k[i & 7] ^ ((i * 13) & 255)) & 255;
+						}
+						return new TextDecoder().decode(b);
+					} catch (err) {
+						try { return decodeURIComponent(e); } catch (err2) { return e; }
+					}
+				}
+			};
+		}
+		if (name === "base64") {
+			return {
+				encode: function (e) {
+					if (!e) return e;
+					var b = new TextEncoder().encode(String(e));
+					var out = "";
+					for (var i = 0; i < b.length; i++) {
+						out += String.fromCharCode(b[i]);
+					}
+					return btoa(out).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+				},
+				decode: function (e) {
+					if (!e) return e;
+					try {
+						var s = String(e).replace(/-/g, "+").replace(/_/g, "/");
+						while (s.length & 3) s += "=";
+						var raw = atob(s);
+						var b = new Uint8Array(raw.length);
+						for (var i = 0; i < raw.length; i++) {
+							b[i] = raw.charCodeAt(i);
+						}
+						return new TextDecoder().decode(b);
+					} catch (err) {
+						try { return decodeURIComponent(e); } catch (err2) { return e; }
+					}
+				}
+			};
+		}
+		return {
+			encode: function (e) { return e ? encodeURIComponent(e) : e; },
+			decode: function (e) { return e ? decodeURIComponent(e) : e; }
+		};
+	}
 
 	function preloadAsset(href, asType, useCrossOrigin) {
 		try {
@@ -42,7 +190,13 @@
 
 	function emitEngineState(ok, err) {
 		try {
-			window.dispatchEvent(new CustomEvent("tsw-engine-state", { detail: { ok: ok, error: err || null } }));
+			window.dispatchEvent(new CustomEvent("tsw-engine-state", {
+				detail: {
+					ok: ok,
+					error: err || null,
+					transport: activeTransportLabel
+				}
+			}));
 		} catch (e) {}
 	}
 
@@ -271,11 +425,32 @@
 		return headersObj;
 	}
 
-	function attachTransientRetry(transport) {
+	function headersToPairs(headers) {
+		var pairs = [];
+		if (!headers) return pairs;
+		if (typeof headers[Symbol.iterator] === "function") {
+			for (var pair of headers) {
+				if (pair && pair.length >= 2) {
+					pairs.push([String(pair[0]), String(pair[1])]);
+				}
+			}
+		} else if (typeof headers === "object") {
+			Object.keys(headers).forEach(function (k) {
+				if (headers[k] != null) pairs.push([k, String(headers[k])]);
+			});
+		}
+		return pairs;
+	}
+
+	function attachTransientRetry(transport, proxyCfg) {
 		if (!transport || transport.__tswRetryWrapped || typeof transport.request !== "function") {
 			return transport;
 		}
+		if (proxyCfg && proxyCfg.autoRetry === false) {
+			return transport;
+		}
 		transport.__tswRetryWrapped = true;
+		var connLimits = (proxyCfg && proxyCfg.connections) || [80, 32, 6];
 		var origTransportRequest = transport.request.bind(transport);
 		var resetSessionPromise = null;
 		var resetLibcurlSession = function () {
@@ -286,7 +461,7 @@
 					var SessionCtor = prevSession.constructor;
 					var freshSession = new SessionCtor({ proxy: transport.proxy });
 					if (typeof freshSession.set_connections === "function") {
-						freshSession.set_connections(80, 32, 6);
+						freshSession.set_connections(connLimits[0], connLimits[1], connLimits[2]);
 					}
 					transport.session = freshSession;
 					setTimeout(function () {
@@ -395,7 +570,7 @@
 		}
 		return {
 			title: "This site can't be reached",
-			detail: "The proxy couldn't load this page right now. The site may be offline or refusing connections.",
+			detail: "The proxy couldn't load this page right now. Try switching transport or Wisp server in Settings -> Proxy.",
 			codeLabel: "502 Bad Gateway"
 		};
 	}
@@ -452,7 +627,9 @@
 							var parsed = new URL(rawReq.rawUrl);
 							var prefixPath = new URL(tabFrame.prefix, location.origin).pathname;
 							if (parsed.pathname.indexOf(prefixPath) === 0) {
-								targetUrl = decodeURIComponent(parsed.pathname.slice(prefixPath.length));
+								var encodedPart = parsed.pathname.slice(prefixPath.length);
+								var decoder = controller && controller.config && controller.config.codec && controller.config.codec.decode;
+								targetUrl = typeof decoder === "function" ? decoder(encodedPart) : decodeURIComponent(encodedPart);
 							}
 						}
 					}
@@ -480,7 +657,8 @@
 		});
 	}
 
-	async function initStreamingLibcurl(wispUrl, cacheBust) {
+	async function initStreamingLibcurl(wispUrl, cacheBust, proxyCfg) {
+		var connLimits = (proxyCfg && proxyCfg.connections) || [80, 32, 6];
 		var mod = await import("/files/wasm/libcurl.mjs" + cacheBust);
 		var libcurl = mod && (mod.libcurl || mod.default);
 		if (!libcurl || typeof libcurl.load_wasm !== "function") {
@@ -505,13 +683,14 @@
 		libcurl.set_websocket(wispUrl);
 		var session = new libcurl.HTTPSession({});
 		if (typeof session.set_connections === "function") {
-			session.set_connections(80, 32, 6);
+			session.set_connections(connLimits[0], connLimits[1], connLimits[2]);
 		}
+		activeTransportLabel = "Libcurl (Streaming · Wisp)";
 		return attachTransientRetry({
 			session: session,
 			wisp: wispUrl,
 			transport: "wisp",
-			connections: [80, 32, 6],
+			connections: connLimits,
 			ready: true,
 			init: function () { return Promise.resolve(); },
 			meta: function () { return Promise.resolve(); },
@@ -544,10 +723,11 @@
 					function (code, reason) { socket.close(code, reason); }
 				];
 			}
-		});
+		}, proxyCfg);
 	}
 
-	async function initBundledLibcurl(wispUrl, cacheBust) {
+	async function initBundledLibcurl(wispUrl, cacheBust, proxyCfg) {
+		var connLimits = (proxyCfg && proxyCfg.connections) || [80, 32, 6];
 		var abortErr = null;
 		var abortReject = null;
 		function onAbort(ev) {
@@ -564,7 +744,7 @@
 			}
 			var transport = new LibcurlClient({
 				wisp: wispUrl,
-				connections: [80, 32, 6]
+				connections: connLimits
 			});
 			if (abortErr) throw abortErr;
 			if (typeof transport.init === "function") {
@@ -573,14 +753,102 @@
 				});
 				await Promise.race([transport.init(), abortPromise]);
 			}
-			return attachTransientRetry(transport);
+			activeTransportLabel = "Libcurl (Bundled · Wisp)";
+			return attachTransientRetry(transport, proxyCfg);
 		} finally {
 			document.removeEventListener("libcurl_abort", onAbort);
 		}
 	}
 
-	async function prepareLibcurlTransport(wispUrl, isRetry) {
-		if (cachedTransport && cachedTransport.ready && cachedTransport.session) {
+	function decodeBareMeta(rawB64) {
+		if (!rawB64) return { status: 502, statusText: "Bad Gateway", headers: [] };
+		var bin = atob(rawB64);
+		var bytes = new Uint8Array(bin.length);
+		for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+		return JSON.parse(new TextDecoder().decode(bytes));
+	}
+
+	async function initBareTransport(wispUrl, proxyCfg) {
+		var pingRes = await fetch("/api/bare?ping=1", { cache: "no-store" });
+		if (!pingRes.ok) {
+			throw new Error("Bare HTTP relay is unavailable (HTTP " + pingRes.status + ").");
+		}
+		var lazyWsLibcurl = null;
+		activeTransportLabel = "Bare (Server HTTP Relay)";
+		return {
+			transport: "bare",
+			wisp: wispUrl,
+			ready: true,
+			init: function () { return Promise.resolve(); },
+			meta: function () { return Promise.resolve(); },
+			request: async function (remote, method, body, headers, signal) {
+				var upperMethod = String(method || "GET").toUpperCase();
+				var reqHeaders = {
+					"x-bare-url": remote.href,
+					"x-bare-method": upperMethod,
+					"x-bare-headers": JSON.stringify(headersToPairs(headers))
+				};
+				var init = {
+					method: "POST",
+					headers: reqHeaders,
+					signal: signal
+				};
+				if (upperMethod !== "GET" && upperMethod !== "HEAD" && body != null) {
+					init.body = body;
+				}
+				var res = await fetch("/api/bare", init);
+				var metaRaw = res.headers.get("x-bare-response");
+				if (!metaRaw) {
+					var errTxt = "";
+					try { errTxt = await res.text(); } catch (e) {}
+					throw new Error(errTxt || ("Bare relay failed with HTTP " + res.status));
+				}
+				var meta = decodeBareMeta(metaRaw);
+				return {
+					body: upperMethod === "HEAD" ? null : (res.body || await res.arrayBuffer()),
+					headers: Array.isArray(meta.headers) ? meta.headers : [],
+					status: typeof meta.status === "number" ? meta.status : 200,
+					statusText: meta.statusText || ""
+				};
+			},
+			connect: function (url, protocols, requestHeaders, onopen, onmessage, onclose, onerror) {
+				var closed = false;
+				var queued = [];
+				var activePair = null;
+				if (!lazyWsLibcurl) {
+					lazyWsLibcurl = initStreamingLibcurl(wispUrl, "", proxyCfg);
+				}
+				lazyWsLibcurl.then(function (t) {
+					if (closed) return;
+					activePair = t.connect(url, protocols, requestHeaders, function (ext, proto) {
+						onopen(ext, proto);
+						while (queued.length && !closed) {
+							try { activePair[0](queued.shift()); } catch (e) {}
+						}
+					}, onmessage, onclose, onerror);
+				}).catch(function () {
+					if (!closed) {
+						try { onerror("WebSocket relay unavailable"); } catch (e) {}
+						try { onclose(1006, "WebSocket relay unavailable"); } catch (e) {}
+					}
+				});
+				return [
+					function (data) {
+						if (activePair) activePair[0](data);
+						else if (!closed && queued.length < 64) queued.push(data);
+					},
+					function (code, reason) {
+						closed = true;
+						queued.length = 0;
+						if (activePair) activePair[1](code, reason);
+					}
+				];
+			}
+		};
+	}
+
+	async function prepareTransport(proxyCfg, isRetry) {
+		if (cachedTransport && cachedTransport.ready && (cachedTransport.session || cachedTransport.transport === "bare")) {
 			return cachedTransport;
 		}
 		if (inFlightTransport && !isRetry) {
@@ -590,27 +858,60 @@
 			libcurlGeneration += 1;
 		}
 		var cacheBust = libcurlGeneration > 0 ? ("?v=" + libcurlGeneration) : "";
+		var wispUrl = proxyCfg.wispUrl;
+		var mode = proxyCfg.transport;
 
 		inFlightTransport = (async function () {
+			if (mode === "bare") {
+				var bare = await withTimeout(initBareTransport(wispUrl, proxyCfg), 12000, "Bare relay timed out.");
+				cachedTransport = bare;
+				return bare;
+			}
+			if (mode === "libcurl-stream") {
+				var streamOnly = await withTimeout(
+					initStreamingLibcurl(wispUrl, cacheBust, proxyCfg),
+					22000,
+					"Libcurl streaming transport timed out."
+				);
+				cachedTransport = streamOnly;
+				return streamOnly;
+			}
+			if (mode === "libcurl-bundled") {
+				var bundledOnly = await withTimeout(
+					initBundledLibcurl(wispUrl, cacheBust, proxyCfg),
+					22000,
+					"Libcurl bundled transport timed out."
+				);
+				cachedTransport = bundledOnly;
+				return bundledOnly;
+			}
+			// Auto mode: Streaming Libcurl -> Bundled Libcurl -> Bare HTTP Relay
 			try {
 				var streamingTransport = await withTimeout(
-					initStreamingLibcurl(wispUrl, cacheBust),
+					initStreamingLibcurl(wispUrl, cacheBust, proxyCfg),
 					22000,
 					"Transport timed out while initializing."
 				);
 				cachedTransport = streamingTransport;
 				return streamingTransport;
 			} catch (streamErr) {
-				console.warn("Streaming transport initialization fell back to bundled transport:", streamErr && streamErr.message ? streamErr.message : streamErr);
+				console.warn("Streaming transport fell back to bundled transport:", streamErr && streamErr.message ? streamErr.message : streamErr);
 				libcurlGeneration += 1;
 				var fallbackBust = "?v=" + libcurlGeneration;
-				var bundledTransport = await withTimeout(
-					initBundledLibcurl(wispUrl, fallbackBust),
-					22000,
-					"Transport timed out while initializing."
-				);
-				cachedTransport = bundledTransport;
-				return bundledTransport;
+				try {
+					var bundledTransport = await withTimeout(
+						initBundledLibcurl(wispUrl, fallbackBust, proxyCfg),
+						22000,
+						"Transport timed out while initializing."
+					);
+					cachedTransport = bundledTransport;
+					return bundledTransport;
+				} catch (bundledErr) {
+					console.warn("Bundled transport fell back to Bare HTTP relay:", bundledErr && bundledErr.message ? bundledErr.message : bundledErr);
+					var bareFallback = await withTimeout(initBareTransport(wispUrl, proxyCfg), 12000, "Bare relay timed out.");
+					cachedTransport = bareFallback;
+					return bareFallback;
+				}
 			}
 		})();
 
@@ -624,17 +925,18 @@
 	}
 
 	async function setupCore(isRetry) {
-		var scheme = location.protocol === "https:" ? "wss:" : "ws:";
-		var wispUrl = scheme + "//" + location.host + "/app/stream/";
+		var proxyCfg = readProxyConfig();
 
-		preloadAsset("/files/wasm/libcurl.wasm", "fetch", true);
+		if (proxyCfg.transport !== "bare") {
+			preloadAsset("/files/wasm/libcurl.wasm", "fetch", true);
+			preloadAsset("/files/wasm/libcurl.mjs", "script", true);
+		}
 		preloadAsset("/files/ctrl/controller.api.js", "script", false);
-		preloadAsset("/files/wasm/libcurl.mjs", "script", true);
 
 		var results = await Promise.all([
 			ensureServiceWorkerReady(isRetry),
 			loadCoreScripts(),
-			prepareLibcurlTransport(wispUrl, isRetry)
+			prepareTransport(proxyCfg, isRetry)
 		]);
 
 		var serviceworker = results[0];
@@ -645,6 +947,8 @@
 			throw new Error("Core controller bundle did not load.");
 		}
 
+		var activeCodec = buildCodec(proxyCfg.codec);
+
 		controller = new api.Controller({
 			serviceworker: serviceworker,
 			transport: transport,
@@ -652,7 +956,8 @@
 				prefix: "/lib/core/",
 				scramjetPath: "/lib/core/scramjet.js",
 				wasmPath: "/lib/core/scramjet.wasm",
-				injectPath: "/files/ctrl/controller.inject.js"
+				injectPath: "/files/ctrl/controller.inject.js",
+				codec: activeCodec
 			}
 		});
 		var waitResolved = false;
@@ -722,6 +1027,87 @@
 	var framesByContainer = new WeakMap();
 	var activeFrame = null;
 
+	function resetEngineState() {
+		try {
+			if (cachedTransport && cachedTransport.session && typeof cachedTransport.session.close === "function") {
+				cachedTransport.session.close();
+			}
+		} catch (e) {}
+		cachedTransport = null;
+		inFlightTransport = null;
+		controller = null;
+		ready = null;
+		readyFailed = false;
+		activeFrame = null;
+		framesByContainer = new WeakMap();
+		libcurlGeneration += 1;
+	}
+
+	async function reconfigure() {
+		resetEngineState();
+		return ensureReady();
+	}
+
+	function testConnection(overrideCfg) {
+		var cfg = readProxyConfig();
+		var transportMode = (overrideCfg && overrideCfg.transport) || cfg.transport;
+		var wispMode = (overrideCfg && overrideCfg.wispMode) || cfg.wispMode;
+		var wispCustom = overrideCfg && overrideCfg.wispCustom != null
+			? normalizeWispUrl(overrideCfg.wispCustom)
+			: cfg.wispCustom;
+
+		if (transportMode === "bare") {
+			var t0 = performance.now();
+			return fetch("/api/bare?ping=1", { cache: "no-store" })
+				.then(function (r) {
+					if (!r.ok) throw new Error("HTTP " + r.status);
+					return r.json();
+				})
+				.then(function () {
+					return { ok: true, ms: Math.round(performance.now() - t0), label: "Bare HTTP Relay" };
+				})
+				.catch(function (err) {
+					return { ok: false, ms: null, label: "Bare HTTP Relay", error: err && err.message ? err.message : "Unreachable" };
+				});
+		}
+
+		var testUrl = defaultBuiltinWispUrl();
+		if (wispMode === "cloudrun") testUrl = CLOUDRUN_WISP_URL;
+		else if (wispMode === "custom") {
+			if (!wispCustom) {
+				return Promise.resolve({ ok: false, ms: null, label: "Custom Wisp", error: "Enter a valid wss:// Wisp URL first." });
+			}
+			testUrl = wispCustom;
+		}
+
+		return new Promise(function (resolve) {
+			var t0 = performance.now();
+			var done = false;
+			var ws;
+			function finish(ok, errMsg) {
+				if (done) return;
+				done = true;
+				clearTimeout(timer);
+				try { if (ws) ws.close(); } catch (e) {}
+				resolve({
+					ok: ok,
+					ms: ok ? Math.round(performance.now() - t0) : null,
+					label: testUrl,
+					error: errMsg || null
+				});
+			}
+			var timer = setTimeout(function () { finish(false, "Timed out after 7s"); }, 7000);
+			try {
+				ws = new WebSocket(testUrl);
+				ws.onopen = function () { finish(true); };
+				ws.onerror = function () { finish(false, "WebSocket handshake failed"); };
+				ws.onclose = function () { finish(false, "Connection closed before ready"); };
+			} catch (e) {
+				finish(false, e && e.message ? e.message : "Invalid Wisp URL");
+			}
+		});
+	}
+
 	function decodeFrameUrl(targetFrame) {
 		try {
 			if (!targetFrame || !targetFrame.element || !targetFrame.prefix) return undefined;
@@ -736,7 +1122,8 @@
 			if (current.pathname.indexOf(prefixPath) !== 0) return undefined;
 			var encoded = current.pathname.slice(prefixPath.length);
 			if (!encoded) return undefined;
-			var decoded = decodeURIComponent(encoded);
+			var decoder = controller && controller.config && controller.config.codec && controller.config.codec.decode;
+			var decoded = typeof decoder === "function" ? decoder(encoded) : decodeURIComponent(encoded);
 			return /^https?:\/\//i.test(decoded) ? decoded : undefined;
 		} catch (e) {
 			return undefined;
@@ -772,6 +1159,17 @@
 		started: started,
 		lastError: null,
 		ensureReady: ensureReady,
+		reconfigure: reconfigure,
+		testConnection: testConnection,
+		getConfig: function () {
+			var c = readProxyConfig();
+			c.activeTransportLabel = activeTransportLabel;
+			return c;
+		},
+		getWispUrl: function () {
+			return readProxyConfig().wispUrl;
+		},
+		normalizeWispUrl: normalizeWispUrl,
 		setActiveContainer: function (container) {
 			if (!container) return;
 			var existing = framesByContainer.get(container);

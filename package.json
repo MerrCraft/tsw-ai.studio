@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx src/index.ts",
     "start": "tsx src/index.ts",
-    "build": "node scripts/prepare-cf-assets.mjs",
+    "build": "node scripts/build-single-html.mjs && node scripts/prepare-cf-assets.mjs",
+    "build:single": "node scripts/build-single-html.mjs",
     "preview": "tsx src/index.ts",
     "clean": "rm -rf dist dist-cf",
     "lint": "node -e 'console.log(\"Syntax valid\")'"

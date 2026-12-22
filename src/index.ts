@@ -789,6 +789,19 @@ fastify.get("/manifest.webmanifest", async (req, reply) => sendPublicCachedAsset
 fastify.get("/assets/main.css", async (req, reply) => sendPublicCachedAsset("assets/main.css", "text/css; charset=utf-8", "public, max-age=604800, s-maxage=2592000", req, reply));
 fastify.get("/app/config.js", async (req, reply) => sendPublicCachedAsset("app/config.js", "application/javascript; charset=utf-8", "public, max-age=604800, s-maxage=2592000", req, reply));
 fastify.get("/app/query.js", async (req, reply) => sendPublicCachedAsset("app/query.js", "application/javascript; charset=utf-8", "public, max-age=604800, s-maxage=2592000", req, reply));
+fastify.get("/app/single-loader.js", async (req, reply) => {
+	reply.header("Access-Control-Allow-Origin", "*");
+	reply.header("Cross-Origin-Resource-Policy", "cross-origin");
+	return sendPublicCachedAsset("app/single-loader.js", "application/javascript; charset=utf-8", "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400", req, reply);
+});
+fastify.get("/tsw-v2.html", async (req, reply) => {
+	reply.header("Access-Control-Allow-Origin", "*");
+	return sendPublicCachedAsset("tsw-v2.html", "text/html; charset=utf-8", "public, max-age=120, s-maxage=1800, stale-while-revalidate=86400", req, reply);
+});
+fastify.get("/download/tsw-v2.html", async (req, reply) => {
+	reply.header("Content-Disposition", 'attachment; filename="tsw-v2.html"');
+	return sendPublicCachedAsset("tsw-v2.html", "text/html; charset=utf-8", "public, max-age=120, s-maxage=1800", req, reply);
+});
 
 fastify.register(fastifyStatic, {
 	root: publicPath,
@@ -950,6 +963,143 @@ fastify.get("/api/info", async (req, reply) => {
 		time: Date.now(),
 		uptime: Math.round(process.uptime()),
 	};
+});
+
+function isBlockedBareHost(hostname: string): boolean {
+	const h = String(hostname || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+	if (!h) return true;
+	if (
+		h === "localhost" ||
+		h === "0.0.0.0" ||
+		h === "::1" ||
+		h === "::" ||
+		h.endsWith(".localhost") ||
+		h.endsWith(".local") ||
+		h.endsWith(".internal") ||
+		h === "metadata.google.internal"
+	) {
+		return true;
+	}
+	const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+	if (ipv4) {
+		const a = Number(ipv4[1]);
+		const b = Number(ipv4[2]);
+		if (a === 10 || a === 127 || a === 0) return true;
+		if (a === 169 && b === 254) return true;
+		if (a === 192 && b === 168) return true;
+		if (a === 172 && b >= 16 && b <= 31) return true;
+		if (a === 100 && b >= 64 && b <= 127) return true;
+	}
+	if (h.includes(":")) {
+		if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:") || h.startsWith("::ffff:127.") || h.startsWith("::ffff:10.") || h.startsWith("::ffff:192.168.") || h.startsWith("::ffff:169.254.")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+fastify.register(async function bareRelayPlugin(scope) {
+	scope.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => {
+		done(null, body);
+	});
+
+	scope.get("/api/bare", async (_req, reply) => {
+		reply.header("Cache-Control", "no-store");
+		return { ok: true, mode: "bare", time: Date.now() };
+	});
+
+	scope.post("/api/bare", async (req, reply) => {
+		const rawUrl = String(req.headers["x-bare-url"] || "").trim();
+		const rawMethod = String(req.headers["x-bare-method"] || "GET").trim().toUpperCase();
+		const allowedMethods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+		const method = allowedMethods.has(rawMethod) ? rawMethod : "GET";
+
+		let target: URL;
+		try {
+			target = new URL(rawUrl);
+		} catch {
+			return reply.code(400).send({ error: "Invalid target URL." });
+		}
+		if (target.protocol !== "http:" && target.protocol !== "https:") {
+			return reply.code(400).send({ error: "Unsupported protocol." });
+		}
+		if (isBlockedBareHost(target.hostname)) {
+			return reply.code(403).send({ error: "Target host is not permitted." });
+		}
+
+		const forwardHeaders = new Headers();
+		const blockedReqHeaders = new Set([
+			"host", "connection", "content-length", "transfer-encoding",
+			"keep-alive", "upgrade", "proxy-connection", "te", "trailer", "accept-encoding"
+		]);
+		const rawHeadersJson = req.headers["x-bare-headers"];
+		if (typeof rawHeadersJson === "string" && rawHeadersJson.length < 32768) {
+			try {
+				const parsed = JSON.parse(rawHeadersJson);
+				if (Array.isArray(parsed)) {
+					for (const pair of parsed) {
+						if (Array.isArray(pair) && pair.length >= 2) {
+							const k = String(pair[0] || "").trim();
+							if (k && !blockedReqHeaders.has(k.toLowerCase())) {
+								forwardHeaders.append(k, String(pair[1] ?? ""));
+							}
+						}
+					}
+				} else if (parsed && typeof parsed === "object") {
+					for (const [k, v] of Object.entries(parsed)) {
+						if (k && !blockedReqHeaders.has(k.toLowerCase()) && v != null) {
+							forwardHeaders.set(k, String(v));
+						}
+					}
+				}
+			} catch {}
+		}
+
+		const ctl = new AbortController();
+		const timer = setTimeout(() => ctl.abort(), 25000);
+		try {
+			const init: RequestInit = {
+				method,
+				headers: forwardHeaders,
+				redirect: "manual",
+				signal: ctl.signal,
+			};
+			if (method !== "GET" && method !== "HEAD" && req.body) {
+				init.body = req.body as unknown as BodyInit;
+			}
+
+			const upstream = await fetch(target.href, init);
+			const outHeaders: [string, string][] = [];
+			const skipResHeaders = new Set([
+				"content-encoding", "content-length", "transfer-encoding", "connection", "keep-alive"
+			]);
+			const getSetCookie = (upstream.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
+			const setCookies = typeof getSetCookie === "function" ? getSetCookie.call(upstream.headers) : [];
+			upstream.headers.forEach((val, key) => {
+				const lk = key.toLowerCase();
+				if (skipResHeaders.has(lk) || (lk === "set-cookie" && setCookies.length > 0)) return;
+				outHeaders.push([key, val]);
+			});
+			for (const cookie of setCookies) {
+				outHeaders.push(["set-cookie", cookie]);
+			}
+
+			const meta = {
+				status: upstream.status,
+				statusText: upstream.statusText || "",
+				headers: outHeaders,
+			};
+			const bodyBuf = method === "HEAD" ? Buffer.alloc(0) : Buffer.from(await upstream.arrayBuffer());
+			reply.header("Cache-Control", "no-store");
+			reply.header("X-Bare-Response", Buffer.from(JSON.stringify(meta), "utf8").toString("base64"));
+			return reply.code(200).type("application/octet-stream").send(bodyBuf);
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err || "Upstream fetch failed");
+			return reply.code(502).send({ error: msg });
+		} finally {
+			clearTimeout(timer);
+		}
+	});
 });
 
 const geoCache = new Map();
